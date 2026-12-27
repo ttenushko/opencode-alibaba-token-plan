@@ -20,6 +20,7 @@ interface TokenPlanStatus {
   usedCredits: number;
   remainingCredits: number;
   fetchedAtMs: number;
+  refreshing?: boolean;
   discountsError: string;
   promos: PromoState[];
 }
@@ -91,6 +92,7 @@ export default plugin.defineWindow((ctx) => {
   let status: TokenPlanStatus | null = null;
   let rpcError = "";
   let inflight = false;
+  let busy = false;
   let lastForceAtMs = 0;
 
   // Debug log for troubleshooting the Desktop half. Written to the plugin data
@@ -102,12 +104,14 @@ export default plugin.defineWindow((ctx) => {
         at: new Date().toISOString(),
         event,
         rpcError,
+        busy,
         status: status
           ? {
               state: status.state,
               message: status.message,
               fetchedAtMs: status.fetchedAtMs,
               usedFraction: status.usedFraction,
+              refreshing: status.refreshing,
               discountsError: status.discountsError,
             }
           : null,
@@ -132,6 +136,9 @@ export default plugin.defineWindow((ctx) => {
     const needsForce =
       force || !status || loading || (status.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
     inflight = true;
+    busy = true;
+    changed.Fire();
+    let autoRefresh = false;
     try {
       // No directory/server options: always use the window's default location.
       // Passing per-slot props here caused RPC calls to alternate between
@@ -147,8 +154,16 @@ export default plugin.defineWindow((ctx) => {
       if (response.ok) {
         const next = unwrapStatus(response.json);
         if (next) {
-          status = next;
-          rpcError = "";
+          const initialLoading =
+            next.state === "unavailable" && next.message === "loading..." && !next.fetchedAtMs;
+          if (initialLoading && status && status.state === "ok") {
+            // Server restarted/reloaded: keep the last known value on screen and
+            // ask once for a fresh snapshot instead of flashing "TP…".
+            autoRefresh = !needsForce;
+          } else {
+            status = next;
+            rpcError = "";
+          }
         } else {
           rpcError = `unexpected RPC response: ${truncate(JSON.stringify(response.json ?? null), 80)}`;
         }
@@ -159,18 +174,22 @@ export default plugin.defineWindow((ctx) => {
       rpcError = err instanceof Error ? err.message : String(err);
     } finally {
       inflight = false;
+      busy = false;
       writeDebug(needsForce ? "refresh" : "poll");
       changed.Fire();
+      if (autoRefresh) task.spawn(() => fetchStatus(true));
     }
   };
 
   const renderCard = (t: number) => {
     const s = status;
     const subtle = "text-weak" as const;
+    const spinning = busy || !!s?.refreshing;
+    const title = `Token Plan${spinning ? " ⟳ updating…" : ""}`;
 
     if (!s) {
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
-        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text(title, { size: 12, weight: "semibold", color: "text-strong" }),
         ui.text(rpcError ? truncate(rpcError, 120) : "Loading…", { size: 11, color: rpcError ? "status-warning" : subtle }),
       ]);
     }
@@ -194,7 +213,7 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const children: ReturnType<typeof ui.text>[] = [
-      ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+      ui.text(title, { size: 12, weight: "semibold", color: "text-strong" }),
       ui.row({ w: "full", gap: 6, align: "center" }, [
         ui.text(`${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)} used`, {
           size: 12,
@@ -237,16 +256,18 @@ export default plugin.defineWindow((ctx) => {
 
   const renderTitlebar = (t: number) => {
     const s = status;
+    const spinning = busy || !!s?.refreshing;
+    const spin = spinning ? " ⟳" : "";
     if (!s) {
-      return ui.text(rpcError ? `TP: ${truncate(rpcError, 32)}` : "TP …", {
+      return ui.text(rpcError ? `TP: ${truncate(rpcError, 32)}` : `TP${spin} …`, {
         size: 11,
         color: rpcError ? "status-warning" : "text-weaker",
       });
     }
-    if (s.state === "no-auth") return ui.text("TP: sign in", { size: 11, color: "status-warning" });
+    if (s.state === "no-auth") return ui.text(`TP: sign in${spin}`, { size: 11, color: "status-warning" });
     if (s.state !== "ok") {
-      if (s.message === "loading...") return ui.text("TP …", { size: 11, color: "text-weaker" });
-      return ui.text(`TP: ${truncate(s.message || rpcError || "unavailable", 36)}`, {
+      if (s.message === "loading...") return ui.text(`TP${spin} …`, { size: 11, color: "text-weaker" });
+      return ui.text(`TP: ${truncate(s.message || rpcError || "unavailable", 36)}${spin}`, {
         size: 11,
         color: "status-warning",
       });
@@ -254,7 +275,7 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
-    let label = `TP ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)}`;
+    let label = `TP${spin} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)}`;
     if (promo) {
       const remaining = fmtDuration(promo.nextChangeAtMs - t);
       label += ` · ${promoLabel(promo.promo)} ${promo.active ? "ON" : "OFF"} ${remaining}`;

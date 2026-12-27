@@ -45,6 +45,8 @@ export interface TokenPlanStatus {
   usedCredits: number;
   remainingCredits: number;
   fetchedAtMs: number;
+  /** True while a quota/discount refresh is in flight; previous values stay visible. */
+  refreshing: boolean;
   discounts: DiscountPromo[];
   discountsError: string;
   promos: PromoState[];

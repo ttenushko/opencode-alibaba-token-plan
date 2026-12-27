@@ -15,11 +15,8 @@ const DEFAULT_QUOTA_REFRESH_SECONDS = 60;
 const DEFAULT_DISCOUNT_REFRESH_HOURS = 6;
 const DEFAULT_ACTIVITY_TTL_SECONDS = 300;
 const DEFAULT_ACTIVITY_REFRESH_SECONDS = 300;
+const DEFAULT_RESPONSE_DEBOUNCE_SECONDS = 60;
 const FALLBACK_TICK_MS = 5_000;
-// After a model response, wait briefly so a burst of responses/tool steps
-// results in one quota read, and never read quota more often than every 10 s.
-const RESPONSE_REFRESH_DEBOUNCE_MS = 3_000;
-const RESPONSE_REFRESH_MIN_INTERVAL_MS = 10_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
 const DEBUG_LOG = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
 
@@ -40,6 +37,7 @@ interface PluginConfig {
   discountRefreshMs: number;
   activityTtlMs: number;
   activityRefreshMs: number;
+  responseDebounceMs: number;
 }
 
 function positiveNumber(raw: unknown): number | undefined {
@@ -75,6 +73,10 @@ function loadConfig(options: unknown): PluginConfig {
     positiveNumber(opts.activityRefreshSeconds) ??
     positiveNumber(process.env.ALIBABA_TOKEN_PLAN_ACTIVITY_REFRESH_SECONDS) ??
     DEFAULT_ACTIVITY_REFRESH_SECONDS;
+  const responseDebounceSeconds =
+    positiveNumber(opts.responseDebounceSeconds) ??
+    positiveNumber(process.env.ALIBABA_TOKEN_PLAN_RESPONSE_DEBOUNCE_SECONDS) ??
+    DEFAULT_RESPONSE_DEBOUNCE_SECONDS;
 
   return {
     monthlyCredits,
@@ -84,6 +86,7 @@ function loadConfig(options: unknown): PluginConfig {
     discountRefreshMs: discountRefreshHours * 60 * 60 * 1000,
     activityTtlMs: activityTtlSeconds * 1000,
     activityRefreshMs: activityRefreshSeconds * 1000,
+    responseDebounceMs: responseDebounceSeconds * 1000,
   };
 }
 
@@ -120,7 +123,6 @@ export default Plugin.define({
     let lastActivityAtMs = 0;
     let fallbackTimer: ReturnType<typeof setInterval> | null = null;
     let responseTimer: ReturnType<typeof setTimeout> | null = null;
-    let responseDueAtMs = 0;
     let registration: {
       dispose?: () => void | Promise<void>;
       events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
@@ -172,49 +174,58 @@ export default Plugin.define({
       if (quotaDue) lastQuotaAttemptAtMs = now;
       if (discountsDue) lastDiscountAttemptAtMs = now;
 
+      // Keep the last known values visible while the refresh is running; only
+      // the `refreshing` flag changes so clients can show an update indicator.
+      status = { ...status, refreshing: true };
+      emitUpdated();
+
       inFlight = (async () => {
-        const quota = quotaDue ? await fetchQuota(config.consoleSite, config.monthlyCredits) : null;
-        if (disposed) return snapshot();
+        let nextStatus = status;
+        try {
+          const quota = quotaDue ? await fetchQuota(config.consoleSite, config.monthlyCredits) : null;
+          if (disposed) return snapshot();
 
-        if (quota) {
-          debugLog("quota", quota.state, { location, message: quota.message, usedFraction: quota.usedFraction });
-          status = {
-            ...status,
-            state: quota.state,
-            message: quota.message,
-            usedFraction: quota.usedFraction,
-            resetMs: quota.resetMs,
-            usedCredits: quota.usedCredits,
-            remainingCredits: quota.remainingCredits,
-            fetchedAtMs: Date.now(),
-          };
-          if (quota.state !== "ok") {
-            // Like the original plugin: no successful quota read means no discounts either.
-            status = { ...status, discounts: [], discountsError: "quota unavailable" };
-            console.warn(`[alibaba-token-plan] quota unavailable: ${quota.message}`);
+          if (quota) {
+            debugLog("quota", quota.state, { location, message: quota.message, usedFraction: quota.usedFraction });
+            nextStatus = {
+              ...nextStatus,
+              state: quota.state,
+              message: quota.message,
+              usedFraction: quota.usedFraction,
+              resetMs: quota.resetMs,
+              usedCredits: quota.usedCredits,
+              remainingCredits: quota.remainingCredits,
+              fetchedAtMs: Date.now(),
+            };
+            if (quota.state !== "ok") {
+              // Like the original plugin: no successful quota read means no discounts either.
+              nextStatus = { ...nextStatus, discounts: [], discountsError: "quota unavailable", promos: [] };
+              console.warn(`[alibaba-token-plan] quota unavailable: ${quota.message}`);
+            }
           }
-        }
 
-        // Discounts are loaded only after a successful quota read, matching the original plugin.
-        const discounts = discountsDue && status.state === "ok" ? await fetchDiscounts(config.discountUrl) : null;
-        if (disposed) return snapshot();
-        if (discounts) {
-          debugLog("discounts", discounts.error ? "error" : "ok", {
-            location,
-            error: discounts.error,
-            promos: discounts.promos.length,
-          });
-          status = {
-            ...status,
-            discounts: discounts.promos,
-            discountsError: discounts.error,
-          };
+          // Discounts are loaded only after a successful quota read, matching the original plugin.
+          const discounts = discountsDue && nextStatus.state === "ok" ? await fetchDiscounts(config.discountUrl) : null;
+          if (disposed) return snapshot();
+          if (discounts) {
+            debugLog("discounts", discounts.error ? "error" : "ok", {
+              location,
+              error: discounts.error,
+              promos: discounts.promos.length,
+            });
+            nextStatus = {
+              ...nextStatus,
+              discounts: discounts.promos,
+              discountsError: discounts.error,
+            };
+          }
+        } finally {
+          status = { ...nextStatus, refreshing: false };
+          inFlight = null;
+          emitUpdated();
         }
-        emitUpdated();
         return snapshot();
-      })().finally(() => {
-        inFlight = null;
-      });
+      })();
       return inFlight;
     };
 
@@ -227,23 +238,16 @@ export default Plugin.define({
 
     // Event-driven optimization: quota only changes after a model call, so
     // refresh after a model HTTP response instead of polling `bl` on a timer.
+    // Trailing debounce: every model response (re)starts a one-minute timer, so
+    // a burst of responses/tool steps results in one quota read after it ends.
     const scheduleResponseRefresh = () => {
       if (disposed || !responseHook) return;
-      const now = Date.now();
-      const minAt = lastQuotaAttemptAtMs > 0 ? lastQuotaAttemptAtMs + RESPONSE_REFRESH_MIN_INTERVAL_MS : 0;
-      const dueAt = Math.max(now + RESPONSE_REFRESH_DEBOUNCE_MS, minAt);
-      // Keep an earlier pending refresh; it already covers this response.
-      if (responseTimer && responseDueAtMs <= dueAt) return;
       if (responseTimer) clearTimeout(responseTimer);
-      responseDueAtMs = dueAt;
-      responseTimer = setTimeout(
-        () => {
-          responseTimer = null;
-          responseDueAtMs = 0;
-          if (!disposed) void ensureFresh(true, false).catch(() => {});
-        },
-        Math.max(0, dueAt - now),
-      );
+      responseTimer = setTimeout(() => {
+        responseTimer = null;
+        if (!disposed) void ensureFresh(true, false).catch(() => {});
+      }, config.responseDebounceMs);
+      debugLog("responseRefresh", "scheduled", { location, delayMs: config.responseDebounceMs });
     };
 
     registration = await ctx.rpc.register(TokenPlanRpc, {
