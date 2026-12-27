@@ -124,6 +124,34 @@ export default Plugin.define({
     }, POLL_MS);
     const tickTimer = setInterval(() => setNowMs(Date.now()), 1000);
 
+    const renderDiscounts = (s: TokenPlanStatus, t: number, subtle: string) => {
+      if (s.discountsError) {
+        return <text fg={ORANGE}>{`discounts: ${truncate(s.discountsError, 90)}`}</text>;
+      }
+      const groups = groupDiscounts(s.discounts, t);
+      if (groups.length === 0) return <text fg={subtle}>discounts: none</text>;
+      return (
+        <box flexDirection="column">
+          {groups.map((g) => {
+            const remaining = fmtDuration(g.state.nextChangeAtMs - t);
+            const at = fmtLocalTime(g.state.nextChangeAtMs);
+            const line = g.state.active
+              ? `${promoLabel(g.promo)} ${g.percent}% ON · until ${at} (${remaining})`
+              : `${promoLabel(g.promo)} ${g.percent}% OFF · in ${remaining} (at ${at})`;
+            const color = g.state.active ? GREEN : ORANGE;
+            return (
+              <box flexDirection="column">
+                <text fg={color}>{line}</text>
+                {g.models.map((model) => (
+                  <text fg={g.state.active ? GREEN : subtle}>{` ${model}`}</text>
+                ))}
+              </box>
+            );
+          })}
+        </box>
+      );
+    };
+
     const renderSidebar = () => {
       const s = status();
       const t = nowMs();
@@ -143,6 +171,7 @@ export default Plugin.define({
           <box flexDirection="column">
             <text fg={ORANGE}>Token Plan: not signed in</text>
             <text fg={subtle}>run: bl auth login --console</text>
+            {renderDiscounts(s, t, subtle)}
           </box>
         );
       }
@@ -152,12 +181,12 @@ export default Plugin.define({
           <box flexDirection="column">
             <text fg={ORANGE}>Token Plan: unavailable</text>
             <text fg={subtle}>{truncate(s.message || rpcError() || "no details", 120)}</text>
+            {renderDiscounts(s, t, subtle)}
           </box>
         );
       }
 
       const h = health(s.usedFraction);
-      const groups = groupDiscounts(s.discounts, t);
 
       return (
         <box flexDirection="column">
@@ -168,28 +197,7 @@ export default Plugin.define({
             <text fg={h.color}>{bar(s.usedFraction)}</text>
           </box>
           {s.resetMs > 0 ? <text fg={subtle}>{`↻ ${fmtLocalDateTime(s.resetMs)}`}</text> : null}
-          {s.discountsError ? (
-            <text fg={ORANGE}>{`discounts: ${truncate(s.discountsError, 90)}`}</text>
-          ) : groups.length === 0 ? (
-            <text fg={subtle}>discounts: none</text>
-          ) : (
-            groups.map((g) => {
-              const remaining = fmtDuration(g.state.nextChangeAtMs - t);
-              const at = fmtLocalTime(g.state.nextChangeAtMs);
-              const line = g.state.active
-                ? `${promoLabel(g.promo)} ${g.percent}% ON · until ${at} (${remaining})`
-                : `${promoLabel(g.promo)} ${g.percent}% OFF · in ${remaining} (at ${at})`;
-              const color = g.state.active ? GREEN : ORANGE;
-              return (
-                <box flexDirection="column">
-                  <text fg={color}>{line}</text>
-                  {g.models.map((model) => (
-                    <text fg={g.state.active ? GREEN : subtle}>{` ${model}`}</text>
-                  ))}
-                </box>
-              );
-            })
-          )}
+          {renderDiscounts(s, t, subtle)}
         </box>
       );
     };
@@ -199,19 +207,23 @@ export default Plugin.define({
       const t = nowMs();
       const subtle = muted(ctx);
       if (!s) return <text fg={subtle}>Token Plan: …</text>;
-      if (s.state === "no-auth") return <text fg={ORANGE}>Token: sign in (bl auth login)</text>;
-      if (s.state !== "ok") return <text fg={ORANGE}>Token: unavailable</text>;
 
-      const h = health(s.usedFraction);
+      const h = s.state === "ok" ? health(s.usedFraction) : null;
       const groups = groupDiscounts(s.discounts, t);
-      if (groups.length === 0) return <text fg={h.color}>{`${h.icon} ${fmtPct(s.usedFraction)}`}</text>;
+      const quotaText = h
+        ? `${h.icon} ${fmtPct(s.usedFraction)}`
+        : s.state === "no-auth"
+          ? "Token: sign in"
+          : "Token: unavailable";
+
+      if (groups.length === 0) return <text fg={h ? h.color : ORANGE}>{quotaText}</text>;
 
       const g = groups.find((x) => x.state.active) ?? groups[0]!;
       const remaining = fmtDuration(g.state.nextChangeAtMs - t);
       const state = g.state.active ? `ON ${remaining}` : `OFF in ${remaining}`;
       return (
         <text fg={g.state.active ? GREEN : ORANGE}>
-          {`${h.icon} ${fmtPct(s.usedFraction)} | ${promoLabel(g.promo)} ${state}`}
+          {`${quotaText} | ${promoLabel(g.promo)} ${state}`}
         </text>
       );
     };
