@@ -466,6 +466,29 @@ export default plugin.defineWindow((ctx) => {
     ]);
   };
 
+  // The server emits `rpc.alibaba-token-plan.updated` when a refresh starts
+  // (refreshing: true) and finishes (new fetchedAtMs, refreshing: false), and
+  // when a discount boundary timer fires. Accept newer snapshots only, so an
+  // event from another plugin instance/location cannot overwrite this window's
+  // state with an older or initial "loading..." snapshot. Every event outcome
+  // goes to the GUI debug log.
+  try {
+    Server.OnEvent<any>("rpc.", { allServers: true }).Connect((event) => {
+      const type = String(event?.type ?? "");
+      if (!type.endsWith("alibaba-token-plan.updated")) return;
+      const next = unwrapStatus(event?.data);
+      const accepted = !!next && isNewerStatus(next, status);
+      writeDebug(`event:${type}:${next?.state ?? "null"}:${accepted ? "accepted" : "ignored"}`);
+      if (next && accepted) {
+        status = next;
+        rpcError = "";
+        changed.Fire();
+      }
+    });
+  } catch (err) {
+    writeDebug(`event subscription failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
   // A real tab in the session's right side panel (next to Context/Контекст),
   // opened from the panel's "+" menu or the New tab view.
   ctx.AddPanel({
