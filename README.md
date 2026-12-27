@@ -49,12 +49,16 @@ Then register the local plugin directory in your global `~/.config/opencode/open
       "options": {
         "monthlyCredits": 80000
       }
-    }
+    },
+    // Desktop GUI part. Needed for a bare local checkout because OpenCode does not
+    // resolve a local package's own ./gui-experimental export; an npm install uses
+    // the single entry above.
+    "/absolute/path/to/opencode-alibaba-token-plan/gui"
   ]
 }
 ```
 
-On Windows the config path is `%USERPROFILE%\.config\opencode\opencode.json`.
+On Windows the config path is `%USERPROFILE%\.config\opencode\opencode.json` (or `opencode.jsonc`).
 
 Restart is not required for config changes; use `/reload` in the TUI (or `opencode reload` / the bundled `opencode-cli reload`) if the plugin does not appear immediately. The TUI sidebar panel is added to `sidebar.content`; the compact summary is added to the home footer. In OpenCode Desktop, enable the plugin when the app lists its requested `server-rpc` capability; the card appears in the session sidebar footer.
 
@@ -97,7 +101,7 @@ The plugin implements this as:
 - Discount parsing is intentionally fail-closed and depends on the English help-page wording. If Alibaba changes the text, the plugin shows `discounts: unavailable` until the parser is updated.
 - Only public holidays and weekends are considered; special one-off Alibaba promotions outside the parsed patterns are not shown.
 - Prices per model and free-quota annotations from the console are not shown yet.
-- The Desktop GUI part uses the experimental GUI plugin API (contract `1.22`); it currently adds a compact card to `sidebar.footer` rather than a full standalone panel.
+- The Desktop GUI part uses the experimental GUI plugin API (contract `1.22`); it currently adds a compact card to `sidebar.footer` rather than a full standalone panel. A bare local checkout needs the extra `gui` plugin entry shown above; the single-package `./gui-experimental` export is intended for the npm-published package.
 - `bl` is queried by the server only while a TUI or Desktop GUI is active (the activity gate); there is no background daemon, no query at boot, and no query while OpenCode is closed or idle longer than the TTL.
 - Event-driven refresh after a model response (instead of activity-gated polling) is a planned optimization; the current behavior follows the original plugin first.
 

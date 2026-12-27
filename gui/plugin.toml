@@ -1,5 +1,5 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
-id = "alibaba-token-plan"
+id = "alibaba-token-plan-gui"
 name = "Alibaba Token Plan"
 version = "0.1.0"
 contract = "1.22"
