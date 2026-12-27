@@ -151,6 +151,7 @@ export function initialStatus(monthlyCredits: number): TokenPlanStatus {
     usedCredits: 0,
     remainingCredits: monthlyCredits,
     fetchedAtMs: 0,
+    refreshing: false,
     discounts: [],
     discountsError: "loading...",
     promos: [],

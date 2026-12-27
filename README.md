@@ -6,13 +6,17 @@ An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Stu
 
 - **Quota usage**: used/total Credits, percentage, a progress bar, and the quota reset time in your local timezone.
 - **Discount windows**: parses the official Token Plan page for `Limited-time ... discount` blocks (`night`, `off-peak`, and generic daily windows), groups models by promotion, and shows:
-  - `ON` with the end time and a live countdown, or `OFF` with the time until the next window;
-  - the models covered by the promotion.
+  - a green `✓` before an active promotion and a red `✗` before an inactive one; in the panel the first line is `✓ ночной` + `60%`, the second line is the local boundary time (`до 03:00` / `с 17:00`, English `until` / `from`), and the models are listed below (always visible);
+  - if the boundary is more than 24 h away, a short weekday is added (`до пн 09:00`); the compact titlebar keeps the inline form `✓ ночной (до 03:00)`;
+  - no countdown or per-minute UI refresh; the server's transition timer emits an event exactly when the state flips.
+- **Transition timer**: the server schedules a local timer for the next discount boundary (end of night, start of peak, midnight on a Chinese holiday, etc.) and emits an `updated` event exactly when the state flips — no extra `bl` call or page fetch is needed for that. The Desktop panel and TUI update immediately from the event.
 - **Chinese public holidays**: built in via [`chinese-days`](https://www.npmjs.com/package/chinese-days). For the off-peak promotion, weekends (including makeup workdays) and Chinese public holidays are treated as off-peak all day, matching the official rules.
 - **Fail-closed discount parser**: if Alibaba changes the page structure, the plugin shows `discounts: unavailable` instead of stale or partial data. The parser is tested against the current page wording.
-- **Activity gate**: like the original plugin, external requests happen only while the TUI is active (keypress/paste/focus within `activityTtlSeconds`, default 300 s). Discounts are loaded only after a successful `bl` quota read; if `bl` is missing or not signed in, the quota shows an error and discounts show `quota unavailable`.
+- **Event-driven refresh**: the server hooks `session.hook("http.response")` and refreshes quota only after model responses. Trailing debounce is **1 minute**: every response restarts the timer, so a burst of responses/tool steps produces one `bl` call one minute after the last response. Discounts are refreshed only when stale (default 6 h). If the hook is unavailable in an older OpenCode build, the plugin falls back to the activity-gated polling mode.
+- **Updating indicator, no flicker**: while a refresh is running, the previous quota and discount values stay on screen and an `⏳` indicator is prefixed to the titlebar text (`⏳ Standard Plan ● 3.42% …`), the panel/card title (`⏳ Standard Plan`) and the TUI panel/compact line. A server reload/`loading...` snapshot never overwrites the last good value in Desktop.
+- **Activity fallback**: TUI keypress/paste/focus still sends `activity`; it triggers a refresh only when cached quota is missing or older than `activityRefreshSeconds` (default 300 s). Discounts are loaded only after a successful `bl` quota read; if `bl` is missing or not signed in, the quota shows an error and discounts show `quota unavailable`.
 - **Compact home footer**: on the OpenCode home screen the plugin also renders a one-line summary (`● 9.12% | night ON 2h14m`).
-- **OpenCode Desktop GUI**: a small card in the session sidebar footer shows the same quota, progress bar, reset time and discount countdowns. It uses the Desktop GUI plugin API (contract `1.22`, `server-rpc` capability) and asks Desktop for permission before running.
+- **OpenCode Desktop GUI**: adds a **Token Plan** tab in the session's right side panel (open it from the `+` menu next to the Context tab), a compact card in the app sidebar footer when that sidebar is visible, and the titlebar badge. The panel follows the OpenCode theme via semantic color tokens and is localized (`gui/locales/en.json`, `gui/locales/ru.json`; follows the OpenCode interface language). It shows the plan name (derived from `monthlyCredits`), an Active badge, remaining days, reset time, used/total Credits with a progress bar, updated time, and compact discount rows (boundary time on the second line, models always visible) with a manual Refresh button. Start Time and Auto-Renewal are intentionally not shown because `bl` does not expose them. It uses the Desktop GUI plugin API (contract `1.22`, `server-rpc` capability) and asks Desktop for permission before running.
 - **No Python, no bash**: everything is TypeScript/TSX and runs inside OpenCode. `bl` (Bailian CLI) is only needed to read your quota.
 
 ## Requirements
@@ -71,16 +75,20 @@ Options can be set in the `options` object of the plugin entry or via environmen
 | `monthlyCredits` | `ALIBABA_TOKEN_PLAN_MONTHLY_CREDITS` (legacy: `TOKEN_PLAN_MONTHLY_CREDITS`) | `80000` | Monthly plan quota in Credits. The API returns only the used fraction, not the total. Plan totals: Lite `20000`, Essential `45000`, Standard `80000`, Pro `200000`. |
 | `consoleSite` | `ALIBABA_TOKEN_PLAN_CONSOLE_SITE` | `international` | `--console-site` passed to `bl usage token-plan`. Use `international` for the Singapore region. |
 | `discountUrl` | `ALIBABA_TOKEN_PLAN_DISCOUNT_URL` | official overview page | Page parsed for discount windows. |
-| `quotaRefreshSeconds` | — | `60` | Minimum interval between `bl` quota queries while the TUI is active. |
+| `quotaRefreshSeconds` | — | `60` | Minimum interval between `bl` quota queries in the legacy fallback mode (used only when the model-response hook cannot be registered). |
 | `discountRefreshHours` | — | `6` | Minimum interval between official-page fetches (only after a successful quota read). |
-| `activityTtlSeconds` | `ALIBABA_TOKEN_PLAN_ACTIVITY_TTL_SECONDS` (legacy: `TOKEN_PLAN_ACTIVITY_TTL_S`) | `300` | How long after the last TUI activity external requests are still allowed. |
+| `activityTtlSeconds` | `ALIBABA_TOKEN_PLAN_ACTIVITY_TTL_SECONDS` (legacy: `TOKEN_PLAN_ACTIVITY_TTL_S`) | `300` | How long after the last TUI activity the legacy fallback polling mode is allowed to query. |
+| `activityRefreshSeconds` | `ALIBABA_TOKEN_PLAN_ACTIVITY_REFRESH_SECONDS` | `300` | On TUI activity, refresh quota only if cached quota is older than this (initial load always refreshes). |
+| `responseDebounceSeconds` | `ALIBABA_TOKEN_PLAN_RESPONSE_DEBOUNCE_SECONDS` | `60` | Trailing debounce after a model response before quota is refreshed. |
+| `locale` | `ALIBABA_TOKEN_PLAN_LOCALE` (fallback: `LC_ALL`, `LANG`) | auto (`en` unless `ru*`) | TUI language, `en` or `ru`. The Desktop GUI follows the OpenCode interface language automatically via its `locales/en.json` and `locales/ru.json` catalogs. |
 
 `ALIBABA_TOKEN_PLAN_BL_BIN` overrides the `bl` executable path (useful for custom installs or tests).
 
 ## How it works
 
-- **Server part** (`src/index.ts`, `@opencode/plugin`): registers the `alibaba-token-plan` RPC contract (`status`, `activity`) and runs `bl usage token-plan --console-site <site> --output json` with `BAILIAN_CALLER_*` marker env vars. Two timers drive it: a 5 s scheduler tick runs only while the TUI has sent activity within `activityTtlSeconds`; quota is queried at most once per `quotaRefreshSeconds`, and discounts are fetched at most once per `discountRefreshHours` after a successful quota read. It emits an `updated` RPC event after each refresh.
-- **TUI part** (`src/tui.tsx`, `@opencode/plugin/tui`): sends the `activity` RPC on setup and on keypress/paste/focus (throttled to 15 s), subscribes to `updated`, polls the pure `status` cache once a minute as a fallback, rerenders the discount countdown every second, and renders the sidebar panel/footer.
+- **Server part** (`src/index.ts`, `@opencode/plugin`): registers the `alibaba-token-plan` RPC contract (`status`, `refresh`, `activity`), runs `bl usage token-plan --console-site <site> --output json` with `BAILIAN_CALLER_*` marker env vars, and registers `session.hook("http.response")`. Every model response resets a trailing debounce timer (default 60 s); when it fires, quota is refreshed. Discounts are fetched at most once per `discountRefreshHours` and only after a successful quota read. A refresh sets `refreshing: true` while keeping previous values; on activity, quota is refreshed only if missing or older than `activityRefreshSeconds`. If the hook cannot be registered, a 5 s activity-gated fallback ticker is used. It emits an `updated` RPC event when a refresh starts and finishes.
+- **TUI part** (`src/tui.tsx`, `@opencode/plugin/tui`): sends the `activity` RPC on setup and on keypress/paste/focus (throttled to 15 s), reads `status` once on setup, then updates only from the RPC `updated` event; there are no polling or ticking timers. Its strings are localized to English/Russian via `src/core/i18n.ts` (option `locale` or `ALIBABA_TOKEN_PLAN_LOCALE` / `LANG`).
+- **Desktop GUI** (`gui/init.ts`): refreshes once on mount and by the `Alibaba Token Plan: Refresh` command, then updates only from the RPC `updated` event (ignoring stale/initial snapshots from other locations). There is no periodic status polling and no ticking UI timer; the GUI does not call `bl` itself.
 - **Discount parser** (`src/core/discounts.ts`): converts the help-page HTML to plain text, parses `night`, `off-peak`, and generic `Between HH:MM and HH:MM (UTC±N), <models> enjoy N% off` blocks, and validates model lists, offsets, and peak ranges. Unknown or malformed blocks invalidate the whole list.
 - **Schedules** (`src/core/schedule.ts`): evaluates active windows in the rule's UTC offset, applies Chinese public holiday rules from `chinese-days`, and finds the next transition by scanning future local midnights and window boundaries.
 
@@ -102,8 +110,9 @@ The plugin implements this as:
 - Only public holidays and weekends are considered; special one-off Alibaba promotions outside the parsed patterns are not shown.
 - Prices per model and free-quota annotations from the console are not shown yet.
 - The Desktop GUI part uses the experimental GUI plugin API (contract `1.22`); it currently adds a compact card to `sidebar.footer` rather than a full standalone panel. A bare local checkout needs the extra `gui` plugin entry shown above; the single-package `./gui-experimental` export is intended for the npm-published package.
-- `bl` is queried by the server only while a TUI or Desktop GUI is active (the activity gate); there is no background daemon, no query at boot, and no query while OpenCode is closed or idle longer than the TTL.
-- Event-driven refresh after a model response (instead of activity-gated polling) is a planned optimization; the current behavior follows the original plugin first.
+- `bl` is queried by the server after model responses (trailing 1-minute debounce), on initial load, on explicit refresh, or on activity when the cached quota is stale. There is no background daemon and no query while OpenCode is closed.
+- If OpenCode cannot register the `http.response` hook, the plugin falls back to the original activity-gated 60 s polling mode.
+- Because of the 1-minute trailing debounce, the quota shown in the UI may lag behind the very latest model call until a minute has passed without new responses; Alibaba's billing settlement may add a little more delay.
 
 ## Development
 
