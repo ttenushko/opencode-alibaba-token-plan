@@ -2,6 +2,7 @@ import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 
 const RPC_ID = "alibaba-token-plan";
+const REFRESH_ICON = "↻";
 
 interface PromoState {
   promo: string;
@@ -185,7 +186,7 @@ export default plugin.defineWindow((ctx) => {
     const s = status;
     const subtle = "text-weak" as const;
     const spinning = busy || !!s?.refreshing;
-    const title = `Token Plan${spinning ? " ⟳ updating…" : ""}`;
+    const title = `${spinning ? `${REFRESH_ICON} ` : ""}Token Plan`;
 
     if (!s) {
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
@@ -196,7 +197,7 @@ export default plugin.defineWindow((ctx) => {
 
     if (s.state === "no-auth") {
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
-        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text(title, { size: 12, weight: "semibold", color: "text-strong" }),
         ui.text("Not signed in", { size: 11, color: "status-warning" }),
         ui.text("Run: bl auth login --console", { size: 10, color: subtle }),
       ]);
@@ -205,7 +206,7 @@ export default plugin.defineWindow((ctx) => {
     if (s.state !== "ok") {
       const loading = s.message === "loading...";
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
-        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text(title, { size: 12, weight: "semibold", color: "text-strong" }),
         ui.text(loading ? "Loading…" : "Unavailable", { size: 11, color: loading ? subtle : "status-warning" }),
         ui.text(truncate(rpcError || s.message || "no details", 140), { size: 10, color: subtle }),
       ]);
@@ -227,7 +228,7 @@ export default plugin.defineWindow((ctx) => {
     ];
 
     if (s.resetMs > 0) {
-      children.push(ui.text(`↻ resets ${fmtLocalDateTime(s.resetMs)}`, { size: 11, color: subtle }));
+      children.push(ui.text(`resets ${fmtLocalDateTime(s.resetMs)}`, { size: 11, color: subtle }));
     }
 
     if (s.discountsError) {
@@ -257,17 +258,17 @@ export default plugin.defineWindow((ctx) => {
   const renderTitlebar = (t: number) => {
     const s = status;
     const spinning = busy || !!s?.refreshing;
-    const spin = spinning ? " ⟳" : "";
+    const spin = spinning ? `${REFRESH_ICON} ` : "";
     if (!s) {
-      return ui.text(rpcError ? `TP: ${truncate(rpcError, 32)}` : `TP${spin} …`, {
+      return ui.text(rpcError ? `${spin}TP: ${truncate(rpcError, 32)}` : `${spin}TP …`, {
         size: 11,
         color: rpcError ? "status-warning" : "text-weaker",
       });
     }
-    if (s.state === "no-auth") return ui.text(`TP: sign in${spin}`, { size: 11, color: "status-warning" });
+    if (s.state === "no-auth") return ui.text(`${spin}TP: sign in`, { size: 11, color: "status-warning" });
     if (s.state !== "ok") {
-      if (s.message === "loading...") return ui.text(`TP${spin} …`, { size: 11, color: "text-weaker" });
-      return ui.text(`TP: ${truncate(s.message || rpcError || "unavailable", 36)}${spin}`, {
+      if (s.message === "loading...") return ui.text(`${spin}TP …`, { size: 11, color: "text-weaker" });
+      return ui.text(`${spin}TP: ${truncate(s.message || rpcError || "unavailable", 36)}`, {
         size: 11,
         color: "status-warning",
       });
@@ -275,7 +276,7 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
-    let label = `TP${spin} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)}`;
+    let label = `${spin}TP ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)}`;
     if (promo) {
       const remaining = fmtDuration(promo.nextChangeAtMs - t);
       label += ` · ${promoLabel(promo.promo)} ${promo.active ? "ON" : "OFF"} ${remaining}`;

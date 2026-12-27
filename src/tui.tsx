@@ -245,13 +245,13 @@ export default Plugin.define({
 
       return (
         <box flexDirection="column">
-          <text fg={subtle}>{`Token Plan${s.refreshing ? " ⟳" : ""} · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
+          <text fg={subtle}>{`${s.refreshing ? "↻ " : ""}Token Plan · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
           <text fg={h.color}>{`${h.icon} ${fmtPct(s.usedFraction)} used · ${h.label}`}</text>
           <box flexDirection="row">
             <text fg={subtle}>M </text>
             <text fg={h.color}>{bar(s.usedFraction)}</text>
           </box>
-          {s.resetMs > 0 ? <text fg={subtle}>{`↻ ${fmtLocalDateTime(s.resetMs)}`}</text> : null}
+          {s.resetMs > 0 ? <text fg={subtle}>{`resets ${fmtLocalDateTime(s.resetMs)}`}</text> : null}
           {renderDiscounts(s, t, subtle)}
         </box>
       );
@@ -265,7 +265,7 @@ export default Plugin.define({
 
       const h = s.state === "ok" ? health(s.usedFraction) : null;
       const groups = groupDiscounts(s.discounts, t);
-      const quotaText = `${s.refreshing ? "⟳ " : ""}${
+      const quotaText = `${s.refreshing ? "↻ " : ""}${
         h
           ? `${h.icon} ${fmtPct(s.usedFraction)}`
           : s.state === "no-auth"
