@@ -6,8 +6,9 @@ An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Stu
 
 - **Quota usage**: used/total Credits, percentage, a progress bar, and the quota reset time in your local timezone.
 - **Discount windows**: parses the official Token Plan page for `Limited-time ... discount` blocks (`night`, `off-peak`, and generic daily windows), groups models by promotion, and shows:
-  - `ON` with the end time and a live countdown, or `OFF` with the time until the next window;
-  - the models covered by the promotion.
+  - a green `✓` before an active promotion and a red `✗` before an inactive one, with a live local countdown;
+  - the models covered by the promotion (collapsible in the Desktop panel).
+- **Transition timer**: the server schedules a local timer for the next discount boundary (end of night, start of peak, midnight on a Chinese holiday, etc.) and emits an `updated` event exactly when the state flips — no extra `bl` call or page fetch is needed for that. The Desktop panel and TUI update immediately from the event.
 - **Chinese public holidays**: built in via [`chinese-days`](https://www.npmjs.com/package/chinese-days). For the off-peak promotion, weekends (including makeup workdays) and Chinese public holidays are treated as off-peak all day, matching the official rules.
 - **Fail-closed discount parser**: if Alibaba changes the page structure, the plugin shows `discounts: unavailable` instead of stale or partial data. The parser is tested against the current page wording.
 - **Event-driven refresh**: the server hooks `session.hook("http.response")` and refreshes quota only after model responses. Trailing debounce is **1 minute**: every response restarts the timer, so a burst of responses/tool steps produces one `bl` call one minute after the last response. Discounts are refreshed only when stale (default 6 h). If the hook is unavailable in an older OpenCode build, the plugin falls back to the activity-gated polling mode.

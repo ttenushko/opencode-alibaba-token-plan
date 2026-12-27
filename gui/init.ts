@@ -396,21 +396,22 @@ export default plugin.defineWindow((ctx) => {
       for (const promo of s.promos) {
         const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
         const at = fmtTime(I18n, promo.nextChangeAtMs);
-        const color = promo.active ? "status-success" : "status-warning";
+        const color = promo.active ? "status-success" : "status-danger";
         const when = promo.active
           ? tr("discounts.until", { time: at, left: remaining })
           : tr("discounts.in", { time: at, left: remaining });
         discountChildren.push(
           ui.col({ w: "full", gap: 2, px: 10, py: 8, fill: "surface-2", radius: 6 }, [
             ui.row({ w: "full", gap: 8, align: "center" }, [
-              ui.badge({
-                text: promo.active ? tr("discounts.on") : tr("discounts.off"),
-                variant: promo.active ? "success" : "warning",
-              }),
-              ui.text(`${promo.percent}% ${promoLabel(promo.promo)}`, {
+              ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)}`, {
                 size: 13,
                 weight: "semibold",
                 color,
+              }),
+              ui.text(`${promo.percent}%`, {
+                size: 13,
+                weight: "semibold",
+                color: promo.active ? "status-success" : subtle,
               }),
             ]),
             ui.text(when, { size: 11, color: "text-weak" }),
@@ -454,12 +455,16 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
-    let label = `${spin}${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
-    if (promo) {
-      const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
-      label += ` · ${promoLabel(promo.promo)} ${promo.active ? tr("discounts.on") : tr("discounts.off")} ${remaining}`;
-    }
-    return ui.text(label, { size: 11, color: h.color });
+    const baseLabel = `${spin}${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
+    if (!promo) return ui.text(baseLabel, { size: 11, color: h.color });
+    const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
+    return ui.row({ gap: 8, align: "center" }, [
+      ui.text(baseLabel, { size: 11, color: h.color }),
+      ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} ${remaining}`, {
+        size: 11,
+        color: promo.active ? "status-success" : "status-danger",
+      }),
+    ]);
   };
 
   // A real tab in the session's right side panel (next to Context/Контекст),

@@ -123,6 +123,7 @@ export default Plugin.define({
     let lastActivityAtMs = 0;
     let fallbackTimer: ReturnType<typeof setInterval> | null = null;
     let responseTimer: ReturnType<typeof setTimeout> | null = null;
+    let discountTimer: ReturnType<typeof setTimeout> | null = null;
     let registration: {
       dispose?: () => void | Promise<void>;
       events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
@@ -159,6 +160,37 @@ export default Plugin.define({
       } catch {
         // The TUI still polls status, so a missed event is not fatal.
       }
+    };
+
+    // Discount ON/OFF changes are time-based: emit an updated status exactly at
+    // the next boundary (night ends, peak starts, holiday midnight, etc.) without
+    // querying `bl` or the official page again.
+    const scheduleDiscountTransition = () => {
+      if (discountTimer) {
+        clearTimeout(discountTimer);
+        discountTimer = null;
+      }
+      if (disposed || status.discounts.length === 0) return;
+      const now = Date.now();
+      const groups = groupDiscounts(status.discounts, now);
+      if (groups.length === 0) return;
+      const nextAt = Math.min(...groups.map((g) => g.state.nextChangeAtMs));
+      const delay = Math.min(Math.max(100, nextAt - now + 100), 2_147_000_000);
+      debugLog("discountTransition", "scheduled", { location, nextAt, delayMs: delay });
+      discountTimer = setTimeout(() => {
+        discountTimer = null;
+        if (disposed) return;
+        debugLog("discountTransition", "fired", {
+          location,
+          promos: groupDiscounts(status.discounts, Date.now()).map((g) => ({
+            promo: g.promo,
+            active: g.state.active,
+            nextChangeAtMs: g.state.nextChangeAtMs,
+          })),
+        });
+        emitUpdated();
+        scheduleDiscountTransition();
+      }, delay);
     };
 
     const ensureFresh = (forceQuota: boolean, forceDiscounts: boolean): Promise<TokenPlanStatus> => {
@@ -222,6 +254,7 @@ export default Plugin.define({
         } finally {
           status = { ...nextStatus, refreshing: false };
           inFlight = null;
+          scheduleDiscountTransition();
           emitUpdated();
         }
         return snapshot();
@@ -298,6 +331,10 @@ export default Plugin.define({
       if (responseTimer) {
         clearTimeout(responseTimer);
         responseTimer = null;
+      }
+      if (discountTimer) {
+        clearTimeout(discountTimer);
+        discountTimer = null;
       }
       try {
         void responseHook?.dispose?.();

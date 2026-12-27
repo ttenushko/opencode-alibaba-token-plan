@@ -191,9 +191,9 @@ export default Plugin.define({
             const remaining = fmtDuration(g.state.nextChangeAtMs - now, t);
             const at = fmtLocalTime(g.state.nextChangeAtMs);
             const line = g.state.active
-              ? `${promoLabel(g.promo, t)} ${g.percent}% ${t("discounts.on")} · ${t("tui.until", { time: at, left: remaining })}`
-              : `${promoLabel(g.promo, t)} ${g.percent}% ${t("discounts.off")} · ${t("tui.in", { time: at, left: remaining })}`;
-            const color = g.state.active ? GREEN : ORANGE;
+              ? `✓ ${promoLabel(g.promo, t)} ${g.percent}% · ${t("tui.until", { time: at, left: remaining })}`
+              : `✗ ${promoLabel(g.promo, t)} ${g.percent}% · ${t("tui.in", { time: at, left: remaining })}`;
+            const color = g.state.active ? GREEN : RED;
             return (
               <box flexDirection="column">
                 <text fg={color}>{line}</text>
@@ -278,10 +278,10 @@ export default Plugin.define({
       const g = groups.find((x) => x.state.active) ?? groups[0]!;
       const remaining = fmtDuration(g.state.nextChangeAtMs - now, t);
       const state = g.state.active
-        ? `${t("discounts.on")} ${remaining}`
-        : `${t("discounts.off")} ${t("tui.in_short", { left: remaining })}`;
+        ? `✓ ${remaining}`
+        : `✗ ${t("tui.in_short", { left: remaining })}`;
       return (
-        <text fg={g.state.active ? GREEN : ORANGE}>
+        <text fg={g.state.active ? GREEN : RED}>
           {`${quotaText} | ${promoLabel(g.promo, t)} ${state}`}
         </text>
       );
