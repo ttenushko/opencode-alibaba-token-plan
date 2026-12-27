@@ -1,3 +1,6 @@
+import { appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import { fetchQuota, initialStatus } from "./core/bl.ts";
 import { parseDiscounts } from "./core/discounts.ts";
@@ -13,6 +16,16 @@ const DEFAULT_DISCOUNT_REFRESH_HOURS = 6;
 const DEFAULT_ACTIVITY_TTL_SECONDS = 300;
 const SCHEDULER_TICK_MS = 5_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
+const DEBUG_LOG = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
+
+function debugLog(scope: string, message: string, data?: unknown) {
+  try {
+    const suffix = data === undefined ? "" : ` ${JSON.stringify(data)}`;
+    appendFileSync(DEBUG_LOG, `${new Date().toISOString()} [${scope}] ${message}${suffix}\n`);
+  } catch {
+    // logging must never break quota handling
+  }
+}
 
 interface PluginConfig {
   monthlyCredits: number;
@@ -85,7 +98,9 @@ async function fetchDiscounts(url: string): Promise<{ promos: DiscountPromo[]; e
 export default Plugin.define({
   id: PLUGIN_ID,
   async setup(ctx) {
+    const location = (ctx as any).location?.directory ?? "";
     const config = loadConfig(ctx.options);
+    debugLog("setup", "plugin loaded", { location, config: { ...config, discountUrl: config.discountUrl } });
     let status: TokenPlanStatus = initialStatus(config.monthlyCredits);
     let disposed = false;
     let inFlight: Promise<TokenPlanStatus> | null = null;
@@ -137,6 +152,7 @@ export default Plugin.define({
         forceQuota || lastQuotaAttemptAtMs === 0 || now - lastQuotaAttemptAtMs >= config.quotaRefreshMs;
       const discountsDue =
         forceDiscounts || lastDiscountAttemptAtMs === 0 || now - lastDiscountAttemptAtMs >= config.discountRefreshMs;
+      debugLog("ensureFresh", "requested", { location, quotaDue, discountsDue, inFlight: lastQuotaAttemptAtMs > 0 });
       if (!quotaDue && !discountsDue) return Promise.resolve(snapshot());
 
       if (quotaDue) lastQuotaAttemptAtMs = now;
@@ -147,6 +163,7 @@ export default Plugin.define({
         if (disposed) return snapshot();
 
         if (quota) {
+          debugLog("quota", quota.state, { location, message: quota.message, usedFraction: quota.usedFraction });
           status = {
             ...status,
             state: quota.state,
@@ -160,6 +177,7 @@ export default Plugin.define({
           if (quota.state !== "ok") {
             // Like the original plugin: no successful quota read means no discounts either.
             status = { ...status, discounts: [], discountsError: "quota unavailable" };
+            console.warn(`[alibaba-token-plan] quota unavailable: ${quota.message}`);
           }
         }
 
@@ -167,6 +185,11 @@ export default Plugin.define({
         const discounts = discountsDue && status.state === "ok" ? await fetchDiscounts(config.discountUrl) : null;
         if (disposed) return snapshot();
         if (discounts) {
+          debugLog("discounts", discounts.error ? "error" : "ok", {
+            location,
+            error: discounts.error,
+            promos: discounts.promos.length,
+          });
           status = {
             ...status,
             discounts: discounts.promos,
@@ -185,17 +208,25 @@ export default Plugin.define({
     const tick = () => {
       if (disposed || lastActivityAtMs === 0) return;
       if (Date.now() - lastActivityAtMs > config.activityTtlMs) return;
+      debugLog("tick", "active", { location });
       void ensureFresh(false, false).catch(() => {});
     };
 
     registration = await ctx.rpc.register(TokenPlanRpc, {
       // Pure cache read. The TUI also polls it as a fallback for missed events.
-      status: async () => snapshot(),
+      status: async () => {
+        debugLog("rpc.status", "called", { location, state: status.state, message: status.message });
+        return snapshot();
+      },
       // Explicit refresh used by the Desktop GUI on mount and by its Refresh command.
-      refresh: async () => await ensureFresh(true, true),
+      refresh: async () => {
+        debugLog("rpc.refresh", "called", { location });
+        return await ensureFresh(true, true);
+      },
       // TUI/GUI presence signal (setup, keypress, paste, focus).
       activity: async () => {
         lastActivityAtMs = Date.now();
+        debugLog("rpc.activity", "called", { location, state: status.state });
         tick();
         return { ok: true };
       },

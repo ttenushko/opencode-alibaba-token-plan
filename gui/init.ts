@@ -24,11 +24,6 @@ interface TokenPlanStatus {
   promos: PromoState[];
 }
 
-interface SlotTarget {
-  server?: string;
-  directory?: string;
-}
-
 function fmtNum(n: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(n);
 }
@@ -68,6 +63,14 @@ function truncate(text: string, max: number): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
+/** Server.RpcAsync returns the HTTP body of /api/rpc, which is `{ output: <method output> }`. */
+function unwrapStatus(json: unknown): TokenPlanStatus | null {
+  if (!json || typeof json !== "object") return null;
+  const candidate =
+    "output" in json && json.output && typeof json.output === "object" ? (json as { output: unknown }).output : json;
+  return candidate && typeof candidate === "object" && "state" in candidate ? (candidate as TokenPlanStatus) : null;
+}
+
 function promoLabel(promo: string): string {
   if (promo === "night") return "night";
   if (promo === "off-peak") return "off-peak";
@@ -89,26 +92,70 @@ export default plugin.defineWindow((ctx) => {
   let rpcError = "";
   let inflight = false;
   let lastActivityAtMs = 0;
-  let activeProps: SlotTarget = {};
+  let lastForceAtMs = 0;
+
+  // Debug log for troubleshooting the Desktop half. Written to the plugin data
+  // dir; the location can be shown with App.PluginDataDir().
+  const writeDebug = (event: string) => {
+    try {
+      const App = ctx.GetService("App");
+      const payload = {
+        at: new Date().toISOString(),
+        event,
+        rpcError,
+        status: status
+          ? {
+              state: status.state,
+              message: status.message,
+              fetchedAtMs: status.fetchedAtMs,
+              usedFraction: status.usedFraction,
+              discountsError: status.discountsError,
+            }
+          : null,
+      };
+      void App.WriteDataFileAsync("gui-debug.json", JSON.stringify(payload, null, 2)).catch(() => {});
+    } catch {
+      // diagnostics must never break rendering
+    }
+  };
 
   const fetchStatus = async (force: boolean) => {
-    if (inflight || !Server.IsLive()) return;
+    if (inflight) return;
+    if (!Server.IsLive()) {
+      rpcError = "server is not live";
+      writeDebug("skip: server not live");
+      changed.Fire();
+      return;
+    }
+    // A loading/unavailable state is recovered immediately; a real error is
+    // retried with the refresh RPC at most once per 30 seconds.
+    const loading = status?.state !== "ok" && status?.message === "loading...";
+    const needsForce =
+      force || !status || loading || (status.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
     inflight = true;
     try {
-      const options = { server: activeProps.server, directory: activeProps.directory };
+      // No directory/server options: always use the window's default location.
+      // Passing per-slot props here caused RPC calls to alternate between
+      // plugin instances for different locations (one of them still loading).
       let response;
-      if (force) {
-        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, options);
+      if (needsForce) {
+        lastForceAtMs = Date.now();
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, {});
       } else {
         if (Date.now() - lastActivityAtMs > 15_000) {
-          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, options);
+          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, {});
           if (activity.ok) lastActivityAtMs = Date.now();
         }
-        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, options);
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, {});
       }
-      if (response.ok && response.json) {
-        status = response.json;
-        rpcError = "";
+      if (response.ok) {
+        const next = unwrapStatus(response.json);
+        if (next) {
+          status = next;
+          rpcError = "";
+        } else {
+          rpcError = `unexpected RPC response: ${truncate(JSON.stringify(response.json ?? null), 80)}`;
+        }
       } else {
         rpcError = response.error ?? `HTTP ${response.status}`;
       }
@@ -116,6 +163,7 @@ export default plugin.defineWindow((ctx) => {
       rpcError = err instanceof Error ? err.message : String(err);
     } finally {
       inflight = false;
+      writeDebug(needsForce ? "refresh" : "poll");
       changed.Fire();
     }
   };
@@ -140,10 +188,11 @@ export default plugin.defineWindow((ctx) => {
     }
 
     if (s.state !== "ok") {
+      const loading = s.message === "loading...";
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
         ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
-        ui.text("Unavailable", { size: 11, color: "status-warning" }),
-        ui.text(truncate(s.message || rpcError || "no details", 140), { size: 10, color: subtle }),
+        ui.text(loading ? "Loading…" : "Unavailable", { size: 11, color: loading ? subtle : "status-warning" }),
+        ui.text(truncate(rpcError || s.message || "no details", 140), { size: 10, color: subtle }),
       ]);
     }
 
@@ -192,9 +241,20 @@ export default plugin.defineWindow((ctx) => {
 
   const renderTitlebar = (t: number) => {
     const s = status;
-    if (!s) return ui.text("TP …", { size: 11, color: "text-weaker" });
+    if (!s) {
+      return ui.text(rpcError ? `TP: ${truncate(rpcError, 32)}` : "TP …", {
+        size: 11,
+        color: rpcError ? "status-warning" : "text-weaker",
+      });
+    }
     if (s.state === "no-auth") return ui.text("TP: sign in", { size: 11, color: "status-warning" });
-    if (s.state !== "ok") return ui.text("TP: unavailable", { size: 11, color: "status-warning" });
+    if (s.state !== "ok") {
+      if (s.message === "loading...") return ui.text("TP …", { size: 11, color: "text-weaker" });
+      return ui.text(`TP: ${truncate(s.message || rpcError || "unavailable", 36)}`, {
+        size: 11,
+        color: "status-warning",
+      });
+    }
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
@@ -211,7 +271,6 @@ export default plugin.defineWindow((ctx) => {
     at: "sidebar.footer",
     order: 50,
     render: (view, props) => {
-      activeProps = { server: props.server, directory: props.directory };
       if (!status && !inflight) task.spawn(() => fetchStatus(true));
       return view.Memo("alibaba-token-plan", `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`, () =>
         renderCard(Date.now()),
@@ -224,8 +283,7 @@ export default plugin.defineWindow((ctx) => {
     id: "token-plan-titlebar",
     at: "titlebar.end",
     order: 50,
-    render: (view, props) => {
-      activeProps = { server: props.server, directory: props.directory };
+    render: (view, _props) => {
       if (!status && !inflight) task.spawn(() => fetchStatus(true));
       return view.Memo(
         "alibaba-token-plan-titlebar",
@@ -245,6 +303,9 @@ export default plugin.defineWindow((ctx) => {
 
   // While a Desktop window is open, poll the cached status and keep the server
   // activity gate alive so quota refreshes happen at most once per minute.
+  // We deliberately do not subscribe to server-wide RPC events: the local
+  // server can host plugin instances for several locations, and broadcasts from
+  // another (still loading) instance would overwrite the current status.
   const pollTimer = setInterval(() => {
     task.spawn(() => fetchStatus(false));
   }, 5000);
