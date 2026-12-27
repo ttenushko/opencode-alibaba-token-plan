@@ -250,7 +250,7 @@ export default Plugin.define({
 
       return (
         <box flexDirection="column">
-          <text fg={subtle}>{`${s.refreshing ? "⏳ " : ""}${t("app.title")} · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
+          <text fg={subtle}>{`${t("app.title")}${s.refreshing ? " ⏳" : ""} · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
           <text fg={h.color}>{`${h.icon} ${fmtPct(s.usedFraction)} ${t("tui.used")} · ${h.label}`}</text>
           <box flexDirection="row">
             <text fg={subtle}>M </text>
@@ -270,13 +270,13 @@ export default Plugin.define({
 
       const h = s.state === "ok" ? health(s.usedFraction, t) : null;
       const groups = groupDiscounts(s.discounts, now);
-      const quotaText = `${s.refreshing ? "⏳ " : ""}${
+      const quotaText = `${
         h
           ? `${h.icon} ${fmtPct(s.usedFraction)}`
           : s.state === "no-auth"
             ? t("tui.sign_in_short")
             : t("tui.unavailable_short")
-      }`;
+      }${s.refreshing ? " ⏳" : ""}`;
 
       if (groups.length === 0) return <text fg={h ? h.color : ORANGE}>{quotaText}</text>;
 
