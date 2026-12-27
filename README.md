@@ -134,6 +134,11 @@ tests/
   schedule.test.ts  timezone/holiday/transition tests
 ```
 
+## Git workflow
+
+- `develop` is the integration branch: all day-to-day development goes there (and it is the default branch).
+- `master` holds verified releases only. After checks pass (`npm run typecheck`, `npm test`, manual verification in OpenCode), `develop` is merged into `master` and the release is tagged with a version (`vX.Y.Z`).
+
 ## License
 
 MIT
