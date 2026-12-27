@@ -18,12 +18,12 @@ const DEFAULT_ACTIVITY_REFRESH_SECONDS = 300;
 const DEFAULT_RESPONSE_DEBOUNCE_SECONDS = 30;
 const FALLBACK_TICK_MS = 5_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
-const DEBUG_LOG = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
 
 function debugLog(scope: string, message: string, data?: unknown) {
   try {
+    const file = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
     const suffix = data === undefined ? "" : ` ${JSON.stringify(data)}`;
-    appendFileSync(DEBUG_LOG, `${new Date().toISOString()} [${scope}] ${message}${suffix}\n`);
+    appendFileSync(file, `${new Date().toISOString()} [${scope}] ${message}${suffix}\n`);
   } catch {
     // logging must never break quota handling
   }

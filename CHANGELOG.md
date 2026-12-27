@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added server plugin integration tests (fake `bl`, mocked help page): refresh/status/activity, preserved values while refreshing, 30 s trailing-debounce reset, no-auth and page-failure fail-closed behavior.
+- Extracted Desktop GUI pure helpers into `gui/format.ts` and added unit tests (two-decimal percentages, locale separators, boundary weekday logic, RPC envelope unwrap, stale-event guard, plan tiers, health thresholds).
+- Fixed `gui/init.ts` to import the shared format helpers (typecheck again covers all GUI files).
+
 ## v0.2.0
 
 - Event-driven quota refresh: trailing 30-second debounce after the last model response instead of periodic `bl` polling; the Desktop GUI receives background refreshes via the RPC `updated` event.

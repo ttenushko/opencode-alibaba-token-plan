@@ -127,20 +127,27 @@ Project layout:
 ```text
 gui/
   plugin.toml       Desktop GUI manifest (contract 1.22, server-rpc)
-  init.ts           Desktop sidebar-footer card (RPC client)
+  init.ts           Desktop Token Plan panel, sidebar footer, titlebar badge (RPC client)
+  format.ts         pure GUI formatting/status helpers (tested)
+  locales/en.json   English Desktop catalog
+  locales/ru.json   Russian Desktop catalog
   tsconfig.json     GUI-specific typecheck config
 src/
-  index.ts          server plugin (RPC, bl calls, caching)
+  index.ts          server plugin (RPC, bl calls, hook/debounce, timers, caching)
   tui.tsx           TUI plugin (sidebar + compact footer)
   rpc.ts            typed RPC contract and JSON schemas
   core/
     bl.ts           bl executable bridge and quota response mapping
     discounts.ts    help-page HTML parser (fail-closed)
     schedule.ts     schedule evaluation + Chinese holidays + next transition
+    i18n.ts         TUI en/ru dictionary and locale detection
     types.ts        shared types
 tests/
-  discounts.test.ts parser tests
-  schedule.test.ts  timezone/holiday/transition tests
+  discounts.test.ts  parser tests
+  schedule.test.ts   timezone/holiday/transition tests
+  gui-format.test.ts percent/date/boundary/unwrap/staleness/plan/health helpers
+  server.test.ts     plugin integration: fake bl + mocked page, RPC refresh/status/activity,
+                     keep-previous-values while refreshing, hook trailing debounce, fail-closed cases
 ```
 
 ## Git workflow
