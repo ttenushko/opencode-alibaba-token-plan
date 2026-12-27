@@ -245,7 +245,7 @@ export default Plugin.define({
 
       return (
         <box flexDirection="column">
-          <text fg={subtle}>{`${s.refreshing ? "↻ " : ""}Token Plan · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
+          <text fg={subtle}>{`${s.refreshing ? "⏳ " : ""}Token Plan · ${fmtNum(s.usedCredits)}/${fmtNum(s.monthlyCredits)} cr`}</text>
           <text fg={h.color}>{`${h.icon} ${fmtPct(s.usedFraction)} used · ${h.label}`}</text>
           <box flexDirection="row">
             <text fg={subtle}>M </text>
@@ -265,7 +265,7 @@ export default Plugin.define({
 
       const h = s.state === "ok" ? health(s.usedFraction) : null;
       const groups = groupDiscounts(s.discounts, t);
-      const quotaText = `${s.refreshing ? "↻ " : ""}${
+      const quotaText = `${s.refreshing ? "⏳ " : ""}${
         h
           ? `${h.icon} ${fmtPct(s.usedFraction)}`
           : s.state === "no-auth"

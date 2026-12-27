@@ -2,7 +2,7 @@ import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 
 const RPC_ID = "alibaba-token-plan";
-const REFRESH_ICON = "↻";
+const REFRESH_ICON = "⏳";
 
 interface PromoState {
   promo: string;
@@ -283,6 +283,24 @@ export default plugin.defineWindow((ctx) => {
     }
     return ui.text(label, { size: 11, color: h.color });
   };
+
+  // A real tab in the session's right side panel (next to Context/Контекст),
+  // opened from the panel's "+" menu or the New tab view.
+  ctx.AddPanel({
+    id: "token-plan",
+    title: "Token Plan",
+    description: "Alibaba Cloud Model Studio quota and discount windows",
+    order: 10,
+    width: 360,
+    render: (view, _props) => {
+      if (!status && !inflight) task.spawn(() => fetchStatus(true));
+      return view.Memo(
+        "alibaba-token-plan-panel",
+        `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`,
+        () => renderCard(Date.now()),
+      );
+    },
+  });
 
   ctx.AddSlot({
     id: "token-plan-sidebar",
