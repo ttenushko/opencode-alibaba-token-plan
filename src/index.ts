@@ -156,9 +156,20 @@ export default Plugin.define({
     const emitUpdated = () => {
       if (disposed) return;
       try {
-        void registration?.events?.emit?.("updated", snapshot());
-      } catch {
-        // The TUI still polls status, so a missed event is not fatal.
+        const result = registration?.events?.emit?.("updated", snapshot());
+        if (result && typeof (result as Promise<void>).then === "function") {
+          (result as Promise<void>)
+            .then(() => debugLog("rpc.emit", "updated ok", { location, state: status.state }))
+            .catch((err) => {
+              const message = err instanceof Error ? err.message : String(err);
+              debugLog("rpc.emit", "updated failed", { location, message });
+            });
+        } else {
+          debugLog("rpc.emit", "no event emitter", { location });
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        debugLog("rpc.emit", "updated threw", { location, message });
       }
     };
 
