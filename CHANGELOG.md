@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Lower default model-response debounce from 60 s to 30 s (`responseDebounceSeconds`).
+
 ## v0.2.0
 
 - Event-driven quota refresh: trailing 1-minute debounce after the last model response instead of periodic `bl` polling.
