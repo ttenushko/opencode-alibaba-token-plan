@@ -367,17 +367,14 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire();
       }
     });
-  } catch {
-    // Fallback polling still keeps the card up to date.
+  } catch (err) {
+    writeDebug(`event subscription failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // Slow fallback only: normally updates arrive through the event above.
-  const pollTimer = setInterval(() => {
-    task.spawn(() => fetchStatus(false));
-  }, 60_000);
+  // No status polling: updates arrive through the RPC event above. The one-second
+  // timer only redraws local countdowns/spinner and makes no RPC calls.
   const clockTimer = setInterval(() => changed.Fire(), 1000);
   task.signal.addEventListener("abort", () => {
-    clearInterval(pollTimer);
     clearInterval(clockTimer);
   });
 });

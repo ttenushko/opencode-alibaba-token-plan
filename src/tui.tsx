@@ -6,7 +6,6 @@ import type { TokenPlanStatus } from "./core/types.ts";
 import { TokenPlanRpc } from "./rpc.ts";
 
 const PLUGIN_ID = "alibaba-token-plan";
-const POLL_MS = 60_000;
 const ACTIVITY_THROTTLE_MS = 15_000;
 const GREEN = "#4ADE80";
 const AMBER = "#FBBF24";
@@ -173,10 +172,9 @@ export default Plugin.define({
     listenActivity(renderer, "focus");
     sendActivity(true);
 
-    const pollTimer = setInterval(() => {
-      setNowMs(Date.now());
-      void poll();
-    }, POLL_MS);
+    // Nothing periodic here: status updates arrive through the RPC `updated`
+    // event (the initial `poll()` above runs once on setup). This timer only
+    // redraws local countdowns.
     const tickTimer = setInterval(() => setNowMs(Date.now()), 1000);
 
     const renderDiscounts = (s: TokenPlanStatus, t: number, subtle: string) => {
@@ -293,7 +291,6 @@ export default Plugin.define({
 
     return () => {
       disposed = true;
-      clearInterval(pollTimer);
       clearInterval(tickTimer);
       if (activityRetryTimer) {
         clearTimeout(activityRetryTimer);
