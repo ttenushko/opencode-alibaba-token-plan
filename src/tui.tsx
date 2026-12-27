@@ -71,6 +71,12 @@ function promoLabel(promo: string, t: Translate): string {
   return promo;
 }
 
+function fmtBoundary(ms: number, nowMs: number, t: Translate): string {
+  const at = fmtLocalTime(ms);
+  if (ms - nowMs > 86_400_000) return `${t(`weekday.${new Date(ms).getDay()}`)} ${at}`;
+  return at;
+}
+
 function truncate(text: string, max: number): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
@@ -83,7 +89,6 @@ export default Plugin.define({
 
     const t = makeTranslate(resolveLocale((ctx as any)?.options?.locale));
     const [status, setStatus] = createSignal<TokenPlanStatus | null>(null);
-    const [nowMs, setNowMs] = createSignal(Date.now());
     const [rpcError, setRpcError] = createSignal("");
     let disposed = false;
 
@@ -174,10 +179,9 @@ export default Plugin.define({
     listenActivity(renderer, "focus");
     sendActivity(true);
 
-    // Nothing periodic here: status updates arrive through the RPC `updated`
-    // event (the initial `poll()` above runs once on setup). This timer only
-    // redraws local countdowns.
-    const tickTimer = setInterval(() => setNowMs(Date.now()), 1000);
+    // No polling and no ticking timer: status updates (including discount
+    // boundary transitions) arrive through the RPC `updated` event; the initial
+    // `poll()` above runs once on setup.
 
     const renderDiscounts = (s: TokenPlanStatus, now: number, subtle: string) => {
       if (s.discountsError) {
@@ -188,11 +192,10 @@ export default Plugin.define({
       return (
         <box flexDirection="column">
           {groups.map((g) => {
-            const remaining = fmtDuration(g.state.nextChangeAtMs - now, t);
-            const at = fmtLocalTime(g.state.nextChangeAtMs);
+            const at = fmtBoundary(g.state.nextChangeAtMs, now, t);
             const line = g.state.active
-              ? `✓ ${promoLabel(g.promo, t)} ${g.percent}% · ${t("tui.until", { time: at, left: remaining })}`
-              : `✗ ${promoLabel(g.promo, t)} ${g.percent}% · ${t("tui.in", { time: at, left: remaining })}`;
+              ? `✓ ${promoLabel(g.promo, t)} (${t("tui.until", { time: at })}) ${g.percent}%`
+              : `✗ ${promoLabel(g.promo, t)} (${t("tui.in", { time: at })}) ${g.percent}%`;
             const color = g.state.active ? GREEN : RED;
             return (
               <box flexDirection="column">
@@ -209,7 +212,7 @@ export default Plugin.define({
 
     const renderSidebar = () => {
       const s = status();
-      const now = nowMs();
+      const now = Date.now();
       const subtle = muted(ctx);
 
       if (!s) {
@@ -259,7 +262,7 @@ export default Plugin.define({
 
     const renderCompact = () => {
       const s = status();
-      const now = nowMs();
+      const now = Date.now();
       const subtle = muted(ctx);
       if (!s) return <text fg={subtle}>{`${t("app.title")}: …`}</text>;
 
@@ -276,13 +279,13 @@ export default Plugin.define({
       if (groups.length === 0) return <text fg={h ? h.color : ORANGE}>{quotaText}</text>;
 
       const g = groups.find((x) => x.state.active) ?? groups[0]!;
-      const remaining = fmtDuration(g.state.nextChangeAtMs - now, t);
-      const state = g.state.active
-        ? `✓ ${remaining}`
-        : `✗ ${t("tui.in_short", { left: remaining })}`;
+      const at = fmtBoundary(g.state.nextChangeAtMs, now, t);
+      const when = g.state.active
+        ? t("tui.until", { time: at })
+        : t("tui.in", { time: at });
       return (
         <text fg={g.state.active ? GREEN : RED}>
-          {`${quotaText} | ${promoLabel(g.promo, t)} ${state}`}
+          {`${quotaText} | ${g.state.active ? "✓" : "✗"} ${promoLabel(g.promo, t)} (${when})`}
         </text>
       );
     };
@@ -295,7 +298,6 @@ export default Plugin.define({
 
     return () => {
       disposed = true;
-      clearInterval(tickTimer);
       if (activityRetryTimer) {
         clearTimeout(activityRetryTimer);
         activityRetryTimer = null;

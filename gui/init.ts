@@ -93,6 +93,20 @@ function fmtDuration(I18n: I18nService, ms: number): string {
   return I18n.T("duration.s", { s });
 }
 
+/** Local HH:MM of a boundary; add a short weekday when it is more than 24h away. */
+function fmtBoundary(
+  I18n: I18nService,
+  tr: (key: string, args?: Record<string, unknown>) => string,
+  nowMs: number,
+  boundaryMs: number,
+): string {
+  const time = fmtTime(I18n, boundaryMs);
+  if (boundaryMs - nowMs > 86_400_000) {
+    return `${tr(`weekday.${new Date(boundaryMs).getDay()}`)} ${time}`;
+  }
+  return time;
+}
+
 function truncate(text: string, max: number): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
@@ -394,16 +408,15 @@ export default plugin.defineWindow((ctx) => {
       discountChildren.push(ui.text(tr("discounts.none"), { size: 11, color: subtle }));
     } else {
       for (const promo of s.promos) {
-        const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
-        const at = fmtTime(I18n, promo.nextChangeAtMs);
+        const at = fmtBoundary(I18n, tr, t, promo.nextChangeAtMs);
         const color = promo.active ? "status-success" : "status-danger";
         const when = promo.active
-          ? tr("discounts.until", { time: at, left: remaining })
-          : tr("discounts.in", { time: at, left: remaining });
+          ? tr("discounts.until", { time: at })
+          : tr("discounts.in", { time: at });
         discountChildren.push(
           ui.col({ w: "full", gap: 2, px: 10, py: 8, fill: "surface-2", radius: 6 }, [
             ui.row({ w: "full", gap: 8, align: "center" }, [
-              ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)}`, {
+              ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
                 size: 13,
                 weight: "semibold",
                 color,
@@ -414,7 +427,6 @@ export default plugin.defineWindow((ctx) => {
                 color: promo.active ? "status-success" : subtle,
               }),
             ]),
-            ui.text(when, { size: 11, color: "text-weak" }),
             discountsExpanded
               ? ui.text(I18n.List(promo.models), { size: 11, color: promo.active ? "text-base" : subtle })
               : null,
@@ -457,10 +469,11 @@ export default plugin.defineWindow((ctx) => {
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
     const baseLabel = `${spin}${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
     if (!promo) return ui.text(baseLabel, { size: 11, color: h.color });
-    const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
+    const at = fmtBoundary(I18n, tr, t, promo.nextChangeAtMs);
+    const when = promo.active ? tr("discounts.until", { time: at }) : tr("discounts.in", { time: at });
     return ui.row({ gap: 8, align: "center" }, [
       ui.text(baseLabel, { size: 11, color: h.color }),
-      ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} ${remaining}`, {
+      ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
         size: 11,
         color: promo.active ? "status-success" : "status-danger",
       }),
@@ -520,10 +533,6 @@ export default plugin.defineWindow((ctx) => {
     run: () => refresh(),
   });
 
-  // No status polling: updates arrive through the RPC event above. The one-second
-  // timer only redraws local countdowns/spinner and makes no RPC calls.
-  const clockTimer = setInterval(() => changed.Fire(), 1000);
-  task.signal.addEventListener("abort", () => {
-    clearInterval(clockTimer);
-  });
+  // No polling and no ticking timers: the UI changes only when a refresh starts
+  // or finishes, or when the server's discount-boundary timer emits `updated`.
 });
