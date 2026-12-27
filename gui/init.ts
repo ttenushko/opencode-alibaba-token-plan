@@ -91,7 +91,6 @@ export default plugin.defineWindow((ctx) => {
   let status: TokenPlanStatus | null = null;
   let rpcError = "";
   let inflight = false;
-  let lastActivityAtMs = 0;
   let lastForceAtMs = 0;
 
   // Debug log for troubleshooting the Desktop half. Written to the plugin data
@@ -142,10 +141,7 @@ export default plugin.defineWindow((ctx) => {
         lastForceAtMs = Date.now();
         response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, {});
       } else {
-        if (Date.now() - lastActivityAtMs > 15_000) {
-          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, {});
-          if (activity.ok) lastActivityAtMs = Date.now();
-        }
+        // Cached read only; the server refreshes quota after model responses.
         response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, {});
       }
       if (response.ok) {
@@ -308,7 +304,7 @@ export default plugin.defineWindow((ctx) => {
   // another (still loading) instance would overwrite the current status.
   const pollTimer = setInterval(() => {
     task.spawn(() => fetchStatus(false));
-  }, 5000);
+  }, 10_000);
   const clockTimer = setInterval(() => changed.Fire(), 1000);
   task.signal.addEventListener("abort", () => {
     clearInterval(pollTimer);

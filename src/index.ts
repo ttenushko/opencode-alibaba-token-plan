@@ -14,7 +14,12 @@ const DEFAULT_DISCOUNT_URL = "https://www.alibabacloud.com/help/en/model-studio/
 const DEFAULT_QUOTA_REFRESH_SECONDS = 60;
 const DEFAULT_DISCOUNT_REFRESH_HOURS = 6;
 const DEFAULT_ACTIVITY_TTL_SECONDS = 300;
-const SCHEDULER_TICK_MS = 5_000;
+const DEFAULT_ACTIVITY_REFRESH_SECONDS = 300;
+const FALLBACK_TICK_MS = 5_000;
+// After a model response, wait briefly so a burst of responses/tool steps
+// results in one quota read, and never read quota more often than every 10 s.
+const RESPONSE_REFRESH_DEBOUNCE_MS = 3_000;
+const RESPONSE_REFRESH_MIN_INTERVAL_MS = 10_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
 const DEBUG_LOG = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
 
@@ -34,6 +39,7 @@ interface PluginConfig {
   quotaRefreshMs: number;
   discountRefreshMs: number;
   activityTtlMs: number;
+  activityRefreshMs: number;
 }
 
 function positiveNumber(raw: unknown): number | undefined {
@@ -65,6 +71,10 @@ function loadConfig(options: unknown): PluginConfig {
     positiveNumber(process.env.ALIBABA_TOKEN_PLAN_ACTIVITY_TTL_SECONDS) ??
     positiveNumber(process.env.TOKEN_PLAN_ACTIVITY_TTL_S) ??
     DEFAULT_ACTIVITY_TTL_SECONDS;
+  const activityRefreshSeconds =
+    positiveNumber(opts.activityRefreshSeconds) ??
+    positiveNumber(process.env.ALIBABA_TOKEN_PLAN_ACTIVITY_REFRESH_SECONDS) ??
+    DEFAULT_ACTIVITY_REFRESH_SECONDS;
 
   return {
     monthlyCredits,
@@ -73,6 +83,7 @@ function loadConfig(options: unknown): PluginConfig {
     quotaRefreshMs: quotaRefreshSeconds * 1000,
     discountRefreshMs: discountRefreshHours * 60 * 60 * 1000,
     activityTtlMs: activityTtlSeconds * 1000,
+    activityRefreshMs: activityRefreshSeconds * 1000,
   };
 }
 
@@ -107,11 +118,14 @@ export default Plugin.define({
     let lastQuotaAttemptAtMs = 0;
     let lastDiscountAttemptAtMs = 0;
     let lastActivityAtMs = 0;
-    let tickTimer: ReturnType<typeof setInterval> | null = null;
+    let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+    let responseTimer: ReturnType<typeof setTimeout> | null = null;
+    let responseDueAtMs = 0;
     let registration: {
       dispose?: () => void | Promise<void>;
       events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
     } | null = null;
+    let responseHook: { dispose?: () => void | Promise<void> } | null = null;
 
     const snapshot = (): TokenPlanStatus => {
       const now = Date.now();
@@ -204,16 +218,36 @@ export default Plugin.define({
       return inFlight;
     };
 
-    // Original-like activity gate: external requests happen only while the TUI is active.
-    const tick = () => {
+    // Fallback used only if the model-response hook is unavailable (older OpenCode).
+    const fallbackTick = () => {
       if (disposed || lastActivityAtMs === 0) return;
       if (Date.now() - lastActivityAtMs > config.activityTtlMs) return;
-      debugLog("tick", "active", { location });
       void ensureFresh(false, false).catch(() => {});
     };
 
+    // Event-driven optimization: quota only changes after a model call, so
+    // refresh after a model HTTP response instead of polling `bl` on a timer.
+    const scheduleResponseRefresh = () => {
+      if (disposed || !responseHook) return;
+      const now = Date.now();
+      const minAt = lastQuotaAttemptAtMs > 0 ? lastQuotaAttemptAtMs + RESPONSE_REFRESH_MIN_INTERVAL_MS : 0;
+      const dueAt = Math.max(now + RESPONSE_REFRESH_DEBOUNCE_MS, minAt);
+      // Keep an earlier pending refresh; it already covers this response.
+      if (responseTimer && responseDueAtMs <= dueAt) return;
+      if (responseTimer) clearTimeout(responseTimer);
+      responseDueAtMs = dueAt;
+      responseTimer = setTimeout(
+        () => {
+          responseTimer = null;
+          responseDueAtMs = 0;
+          if (!disposed) void ensureFresh(true, false).catch(() => {});
+        },
+        Math.max(0, dueAt - now),
+      );
+    };
+
     registration = await ctx.rpc.register(TokenPlanRpc, {
-      // Pure cache read. The TUI also polls it as a fallback for missed events.
+      // Pure cache read. Clients poll it for UI updates.
       status: async () => {
         debugLog("rpc.status", "called", { location, state: status.state, message: status.message });
         return snapshot();
@@ -223,24 +257,50 @@ export default Plugin.define({
         debugLog("rpc.refresh", "called", { location });
         return await ensureFresh(true, true);
       },
-      // TUI/GUI presence signal (setup, keypress, paste, focus).
+      // TUI presence signal (setup, keypress, paste, focus). It refreshes only
+      // when cached quota is missing or stale, so model responses stay the
+      // primary refresh trigger.
       activity: async () => {
         lastActivityAtMs = Date.now();
         debugLog("rpc.activity", "called", { location, state: status.state });
-        tick();
+        const stale =
+          lastQuotaAttemptAtMs === 0 || Date.now() - lastQuotaAttemptAtMs >= config.activityRefreshMs;
+        if (stale) void ensureFresh(false, false).catch(() => {});
         return { ok: true };
       },
     });
 
-    tickTimer = setInterval(tick, SCHEDULER_TICK_MS);
+    try {
+      responseHook = await ctx.session.hook("http.response", (event) => {
+        debugLog("hook.http.response", "model response", { location, kind: (event as any)?.kind });
+        scheduleResponseRefresh();
+      });
+      debugLog("hook.http.response", "registered", { location });
+    } catch (err) {
+      responseHook = null;
+      const message = err instanceof Error ? err.message : String(err);
+      debugLog("hook.http.response", "registration failed; using activity fallback", { location, message });
+      fallbackTimer = setInterval(fallbackTick, FALLBACK_TICK_MS);
+    }
+
     emitUpdated();
 
     return () => {
       disposed = true;
-      if (tickTimer) {
-        clearInterval(tickTimer);
-        tickTimer = null;
+      if (fallbackTimer) {
+        clearInterval(fallbackTimer);
+        fallbackTimer = null;
       }
+      if (responseTimer) {
+        clearTimeout(responseTimer);
+        responseTimer = null;
+      }
+      try {
+        void responseHook?.dispose?.();
+      } catch {
+        // ignore cleanup errors
+      }
+      responseHook = null;
       try {
         void registration?.dispose?.();
       } catch {
