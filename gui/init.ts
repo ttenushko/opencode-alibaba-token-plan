@@ -48,11 +48,18 @@ function fmtNumber(I18n: I18nService, n: number, maxFraction = 1): string {
   }
 }
 
+/** Always exactly two decimal places: 3% -> "3.00%" (or "3,00%" in Russian). */
 function fmtPct(I18n: I18nService, fraction: number): string {
   try {
-    return I18n.Number(fraction, { style: "percent", maxFraction: 2 });
+    const value = Math.max(0, fraction);
+    const hundredths = Math.round(value * 10_000);
+    const whole = Math.floor(hundredths / 100);
+    const frac = hundredths % 100;
+    const wholeText = I18n.Number(whole, { maxFraction: 0 });
+    const decimalSep = I18n.Number(1.5).includes(",") ? "," : ".";
+    return `${wholeText}${decimalSep}${String(frac).padStart(2, "0")}%`;
   } catch {
-    return `${(fraction * 100).toFixed(2)}%`;
+    return `${(Math.max(0, fraction) * 100).toFixed(2)}%`;
   }
 }
 
