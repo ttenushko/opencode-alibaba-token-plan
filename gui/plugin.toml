@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "alibaba-token-plan-gui"
 name = "Alibaba Token Plan"
-version = "0.1.0"
+version = "0.2.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Alibaba Cloud Model Studio Token Plan quota and discount windows"
