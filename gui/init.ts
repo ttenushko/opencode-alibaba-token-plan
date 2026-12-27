@@ -268,12 +268,18 @@ export default plugin.defineWindow((ctx) => {
     const s = status;
     const subtle = "text-weak" as const;
     const spinning = busy || !!s?.refreshing;
-    const titlePrefix = spinning ? `${REFRESH_ICON} ` : "";
+    // Fixed-width slot: the hourglass appears without shifting the title or badge.
+    const hourglass = ui.box({ w: 16, align: "center" }, [
+      ui.text(spinning ? REFRESH_ICON : " ", { size: 16, color: "status-warning" }),
+    ]);
 
     if (!s) {
       const loadingChildren: ReturnType<typeof ui.text>[] = [
         ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
-          ui.text(`${REFRESH_ICON} ${tr("app.title")}`, { size: 18, weight: "semibold", color: "text-strong" }),
+          ui.row({ gap: 8, align: "center" }, [
+            ui.text(tr("app.title"), { size: 18, weight: "semibold", color: "text-strong" }),
+            hourglass,
+          ]),
         ]),
         ui.text(rpcError ? truncate(rpcError, 140) : tr("state.loading"), {
           size: 12,
@@ -285,7 +291,6 @@ export default plugin.defineWindow((ctx) => {
           ui.button({
             text: tr("action.retry"),
             size: "small",
-            disabled: inflight,
             onPress: view.Handler(() => refresh()),
           }),
         );
@@ -296,21 +301,21 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const planName = tr(planKey(s.monthlyCredits));
-    const headerTitle = `${titlePrefix}${planName}`;
     const refreshButton = ui.button({
       text: tr("action.refresh"),
       size: "small",
-      disabled: inflight,
       onPress: view.Handler(() => refresh()),
     });
 
     if (s.state === "no-auth" || s.state !== "ok") {
       const loading = s.message === "loading...";
-      const title = loading ? `${REFRESH_ICON} ${planName}` : headerTitle;
       return ui.col({ w: "full", gap: 10, px: 12, py: 10 }, [
         ui.col({ w: "full", gap: 8, px: 14, py: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 }, [
           ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
-            ui.text(title, { size: 18, weight: "semibold", color: "text-strong" }),
+            ui.row({ gap: 8, align: "center" }, [
+              ui.text(planName, { size: 18, weight: "semibold", color: "text-strong" }),
+              hourglass,
+            ]),
             refreshButton,
           ]),
           s.state === "no-auth"
@@ -338,8 +343,9 @@ export default plugin.defineWindow((ctx) => {
       [
         ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
           ui.row({ gap: 8, align: "center" }, [
-            ui.text(headerTitle, { size: 18, weight: "semibold", color: "text-strong" }),
+            ui.text(planName, { size: 18, weight: "semibold", color: "text-strong" }),
             ui.badge({ text: tr("status.active"), variant: "success" }),
+            hourglass,
           ]),
           refreshButton,
         ]),
@@ -358,7 +364,7 @@ export default plugin.defineWindow((ctx) => {
           ui.text(tr("quota.title"), { size: 14, weight: "semibold", color: "text-strong" }),
           ui.text(tr("quota.updated", { time: updatedText }), { size: 11, color: subtle }),
         ]),
-        ui.row({ w: "full", gap: 8, align: "center" }, [
+        ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
           ui.text(
             tr("quota.used_line", {
               used: fmtNumber(I18n, s.usedCredits, 1),
@@ -432,20 +438,20 @@ export default plugin.defineWindow((ctx) => {
   const renderTitlebar = (t: number) => {
     const s = status;
     const spinning = busy || !!s?.refreshing;
-    const spin = spinning ? `${REFRESH_ICON} ` : "";
+    const suffix = spinning ? ` ${REFRESH_ICON}` : "";
     const planName = s ? tr(planKey(s.monthlyCredits)) : tr("app.title");
     if (!s) {
-      return ui.text(rpcError ? `${spin}${planName}: ${truncate(rpcError, 32)}` : `${spin}${planName} …`, {
+      return ui.text(rpcError ? `${planName}: ${truncate(rpcError, 32)}${suffix}` : `${planName} …${suffix}`, {
         size: 11,
         color: rpcError ? "status-warning" : "text-weaker",
       });
     }
     if (s.state === "no-auth") {
-      return ui.text(`${spin}${planName}: ${tr("state.not_signed_in")}`, { size: 11, color: "status-warning" });
+      return ui.text(`${planName}: ${tr("state.not_signed_in")}${suffix}`, { size: 11, color: "status-warning" });
     }
     if (s.state !== "ok") {
-      if (s.message === "loading...") return ui.text(`${spin}${planName} …`, { size: 11, color: "text-weaker" });
-      return ui.text(`${spin}${planName}: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}`, {
+      if (s.message === "loading...") return ui.text(`${planName} …${suffix}`, { size: 11, color: "text-weaker" });
+      return ui.text(`${planName}: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}${suffix}`, {
         size: 11,
         color: "status-warning",
       });
@@ -453,16 +459,21 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
-    const baseLabel = `${spin}${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
-    if (!promo) return ui.text(baseLabel, { size: 11, color: h.color });
-    const at = fmtBoundary(I18n, tr, t, promo.nextChangeAtMs);
-    const when = promo.active ? tr("discounts.until", { time: at }) : tr("discounts.in", { time: at });
+    const baseLabel = `${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
+    const at = promo ? fmtBoundary(I18n, tr, t, promo.nextChangeAtMs) : "";
+    const when = promo ? (promo.active ? tr("discounts.until", { time: at }) : tr("discounts.in", { time: at })) : "";
+    // Always reserve the trailing hourglass cell so the titlebar text does not shift.
     return ui.row({ gap: 8, align: "center" }, [
       ui.text(baseLabel, { size: 11, color: h.color }),
-      ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
-        size: 11,
-        color: promo.active ? "status-success" : "status-danger",
-      }),
+      promo
+        ? ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
+            size: 11,
+            color: promo.active ? "status-success" : "status-danger",
+          })
+        : null,
+      ui.box({ w: 16, align: "center" }, [
+        ui.text(spinning ? REFRESH_ICON : " ", { size: 11, color: "status-warning" }),
+      ]),
     ]);
   };
 
