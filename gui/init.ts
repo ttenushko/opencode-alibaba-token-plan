@@ -434,16 +434,19 @@ export default plugin.defineWindow((ctx) => {
     const s = status;
     const spinning = busy || !!s?.refreshing;
     const spin = spinning ? `${REFRESH_ICON} ` : "";
+    const planName = s ? tr(planKey(s.monthlyCredits)) : tr("app.title");
     if (!s) {
-      return ui.text(rpcError ? `${spin}TP: ${truncate(rpcError, 32)}` : `${spin}TP …`, {
+      return ui.text(rpcError ? `${spin}${planName}: ${truncate(rpcError, 32)}` : `${spin}${planName} …`, {
         size: 11,
         color: rpcError ? "status-warning" : "text-weaker",
       });
     }
-    if (s.state === "no-auth") return ui.text(`${spin}TP: ${tr("state.not_signed_in")}`, { size: 11, color: "status-warning" });
+    if (s.state === "no-auth") {
+      return ui.text(`${spin}${planName}: ${tr("state.not_signed_in")}`, { size: 11, color: "status-warning" });
+    }
     if (s.state !== "ok") {
-      if (s.message === "loading...") return ui.text(`${spin}TP …`, { size: 11, color: "text-weaker" });
-      return ui.text(`${spin}TP: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}`, {
+      if (s.message === "loading...") return ui.text(`${spin}${planName} …`, { size: 11, color: "text-weaker" });
+      return ui.text(`${spin}${planName}: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}`, {
         size: 11,
         color: "status-warning",
       });
@@ -451,7 +454,7 @@ export default plugin.defineWindow((ctx) => {
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
-    let label = `${spin}TP ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
+    let label = `${spin}${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
     if (promo) {
       const remaining = fmtDuration(I18n, promo.nextChangeAtMs - t);
       label += ` · ${promoLabel(promo.promo)} ${promo.active ? tr("discounts.on") : tr("discounts.off")} ${remaining}`;
