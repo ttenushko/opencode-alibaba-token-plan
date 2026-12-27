@@ -243,6 +243,21 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  // The server emits the refreshed status after every quota read; update the
+  // card immediately instead of waiting for the next fallback poll.
+  try {
+    Server.OnEvent<TokenPlanStatus>("rpc.alibaba-token-plan.updated", { allServers: true } as any).Connect((event) => {
+      const next = event?.data;
+      if (next && typeof next === "object" && "state" in next) {
+        status = next;
+        rpcError = "";
+        changed.Fire();
+      }
+    });
+  } catch {
+    // Fallback polling below still keeps the card up to date.
+  }
+
   // While a Desktop window is open, poll the cached status and keep the server
   // activity gate alive so quota refreshes happen at most once per minute.
   const pollTimer = setInterval(() => {

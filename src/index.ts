@@ -160,6 +160,7 @@ export default Plugin.define({
           if (quota.state !== "ok") {
             // Like the original plugin: no successful quota read means no discounts either.
             status = { ...status, discounts: [], discountsError: "quota unavailable" };
+            console.warn(`[alibaba-token-plan] quota unavailable: ${quota.message}`);
           }
         }
 
