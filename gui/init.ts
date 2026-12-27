@@ -438,23 +438,24 @@ export default plugin.defineWindow((ctx) => {
   const renderTitlebar = (t: number) => {
     const s = status;
     const spinning = busy || !!s?.refreshing;
-    const suffix = spinning ? ` ${REFRESH_ICON}` : "";
     const planName = s ? tr(planKey(s.monthlyCredits)) : tr("app.title");
+    // Hourglass at the very start of the titlebar; a fixed-width leading slot
+    // keeps the plan name and other text from shifting while it appears.
+    const lead = ui.box({ w: 16, align: "center" }, [
+      ui.text(spinning ? REFRESH_ICON : " ", { size: 11, color: "status-warning" }),
+    ]);
+    const withLead = (label: string, color: "status-warning" | "text-weaker") =>
+      ui.row({ gap: 4, align: "center" }, [lead, ui.text(label, { size: 11, color })]);
+
     if (!s) {
-      return ui.text(rpcError ? `${planName}: ${truncate(rpcError, 32)}${suffix}` : `${planName} …${suffix}`, {
-        size: 11,
-        color: rpcError ? "status-warning" : "text-weaker",
-      });
+      return withLead(rpcError ? `${planName}: ${truncate(rpcError, 32)}` : `${planName} …`, rpcError ? "status-warning" : "text-weaker");
     }
     if (s.state === "no-auth") {
-      return ui.text(`${planName}: ${tr("state.not_signed_in")}${suffix}`, { size: 11, color: "status-warning" });
+      return withLead(`${planName}: ${tr("state.not_signed_in")}`, "status-warning");
     }
     if (s.state !== "ok") {
-      if (s.message === "loading...") return ui.text(`${planName} …${suffix}`, { size: 11, color: "text-weaker" });
-      return ui.text(`${planName}: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}${suffix}`, {
-        size: 11,
-        color: "status-warning",
-      });
+      if (s.message === "loading...") return withLead(`${planName} …`, "text-weaker");
+      return withLead(`${planName}: ${truncate(s.message || rpcError || tr("state.unavailable"), 36)}`, "status-warning");
     }
 
     const h = health(s.usedFraction);
@@ -462,8 +463,8 @@ export default plugin.defineWindow((ctx) => {
     const baseLabel = `${planName} ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(I18n, s.usedFraction)}`;
     const at = promo ? fmtBoundary(I18n, tr, t, promo.nextChangeAtMs) : "";
     const when = promo ? (promo.active ? tr("discounts.until", { time: at }) : tr("discounts.in", { time: at })) : "";
-    // Always reserve the trailing hourglass cell so the titlebar text does not shift.
     return ui.row({ gap: 8, align: "center" }, [
+      lead,
       ui.text(baseLabel, { size: 11, color: h.color }),
       promo
         ? ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
@@ -471,9 +472,6 @@ export default plugin.defineWindow((ctx) => {
             color: promo.active ? "status-success" : "status-danger",
           })
         : null,
-      ui.box({ w: 16, align: "center" }, [
-        ui.text(spinning ? REFRESH_ICON : " ", { size: 11, color: "status-warning" }),
-      ]),
     ]);
   };
 
