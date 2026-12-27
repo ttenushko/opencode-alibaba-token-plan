@@ -24,11 +24,6 @@ interface TokenPlanStatus {
   promos: PromoState[];
 }
 
-interface SlotTarget {
-  server?: string;
-  directory?: string;
-}
-
 function fmtNum(n: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(n);
 }
@@ -90,7 +85,6 @@ export default plugin.defineWindow((ctx) => {
   let inflight = false;
   let lastActivityAtMs = 0;
   let lastForceAtMs = 0;
-  let activeProps: SlotTarget = {};
 
   // Debug log for troubleshooting the Desktop half. Written to the plugin data
   // dir; the location can be shown with App.PluginDataDir().
@@ -101,7 +95,6 @@ export default plugin.defineWindow((ctx) => {
         at: new Date().toISOString(),
         event,
         rpcError,
-        activeProps,
         status: status
           ? {
               state: status.state,
@@ -126,20 +119,26 @@ export default plugin.defineWindow((ctx) => {
       changed.Fire();
       return;
     }
-    const needsForce = force || (status?.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
+    // A loading/unavailable state is recovered immediately; a real error is
+    // retried with the refresh RPC at most once per 30 seconds.
+    const loading = status?.state !== "ok" && status?.message === "loading...";
+    const needsForce =
+      force || !status || loading || (status.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
     inflight = true;
     try {
-      const options = { server: activeProps.server, directory: activeProps.directory };
+      // No directory/server options: always use the window's default location.
+      // Passing per-slot props here caused RPC calls to alternate between
+      // plugin instances for different locations (one of them still loading).
       let response;
       if (needsForce) {
         lastForceAtMs = Date.now();
-        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, options);
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, {});
       } else {
         if (Date.now() - lastActivityAtMs > 15_000) {
-          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, options);
+          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, {});
           if (activity.ok) lastActivityAtMs = Date.now();
         }
-        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, options);
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, {});
       }
       if (response.ok && response.json) {
         status = response.json;
@@ -259,7 +258,6 @@ export default plugin.defineWindow((ctx) => {
     at: "sidebar.footer",
     order: 50,
     render: (view, props) => {
-      activeProps = { server: props.server, directory: props.directory };
       if (!status && !inflight) task.spawn(() => fetchStatus(true));
       return view.Memo("alibaba-token-plan", `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`, () =>
         renderCard(Date.now()),
@@ -272,8 +270,7 @@ export default plugin.defineWindow((ctx) => {
     id: "token-plan-titlebar",
     at: "titlebar.end",
     order: 50,
-    render: (view, props) => {
-      activeProps = { server: props.server, directory: props.directory };
+    render: (view, _props) => {
       if (!status && !inflight) task.spawn(() => fetchStatus(true));
       return view.Memo(
         "alibaba-token-plan-titlebar",
@@ -291,25 +288,11 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
-  // The server emits the refreshed status after every quota read; update the
-  // card immediately instead of waiting for the next fallback poll.
-  try {
-    Server.OnEvent<TokenPlanStatus>("rpc.alibaba-token-plan.updated", { allServers: true } as any).Connect((event) => {
-      const next = event?.data;
-      if (!next || typeof next !== "object" || !("state" in next)) return;
-      // Do not let the server's initial "loading..." snapshot overwrite a good state.
-      if (next.state === "unavailable" && next.message === "loading..." && status?.state === "ok") return;
-      status = next;
-      rpcError = "";
-      writeDebug("event:updated");
-      changed.Fire();
-    });
-  } catch {
-    // Fallback polling below still keeps the card up to date.
-  }
-
   // While a Desktop window is open, poll the cached status and keep the server
   // activity gate alive so quota refreshes happen at most once per minute.
+  // We deliberately do not subscribe to server-wide RPC events: the local
+  // server can host plugin instances for several locations, and broadcasts from
+  // another (still loading) instance would overwrite the current status.
   const pollTimer = setInterval(() => {
     task.spawn(() => fetchStatus(false));
   }, 5000);
