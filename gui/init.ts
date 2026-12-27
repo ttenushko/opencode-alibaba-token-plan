@@ -141,7 +141,8 @@ export default plugin.defineWindow((ctx) => {
     const needsForce =
       force || !status || loading || (status.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
     inflight = true;
-    busy = true;
+    // Show the hourglass only for an actual refresh, not for cheap cached-status polls.
+    busy = needsForce;
     changed.Fire();
     let autoRefresh = false;
     try {
