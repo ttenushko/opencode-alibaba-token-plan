@@ -71,9 +71,16 @@ export const TokenPlanRpc = Rpc.define({
       input: { type: "object", additionalProperties: false },
       output: statusSchema,
     },
-    refresh: {
+    activity: {
       input: { type: "object", additionalProperties: false },
-      output: statusSchema,
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
     },
   },
   events: {

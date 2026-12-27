@@ -9,6 +9,8 @@ const DEFAULT_CONSOLE_SITE = "international";
 const DEFAULT_DISCOUNT_URL = "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview";
 const DEFAULT_QUOTA_REFRESH_SECONDS = 60;
 const DEFAULT_DISCOUNT_REFRESH_HOURS = 6;
+const DEFAULT_ACTIVITY_TTL_SECONDS = 300;
+const SCHEDULER_TICK_MS = 5_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
 
 interface PluginConfig {
@@ -17,6 +19,7 @@ interface PluginConfig {
   discountUrl: string;
   quotaRefreshMs: number;
   discountRefreshMs: number;
+  activityTtlMs: number;
 }
 
 function positiveNumber(raw: unknown): number | undefined {
@@ -43,6 +46,11 @@ function loadConfig(options: unknown): PluginConfig {
 
   const quotaRefreshSeconds = positiveNumber(opts.quotaRefreshSeconds) ?? DEFAULT_QUOTA_REFRESH_SECONDS;
   const discountRefreshHours = positiveNumber(opts.discountRefreshHours) ?? DEFAULT_DISCOUNT_REFRESH_HOURS;
+  const activityTtlSeconds =
+    positiveNumber(opts.activityTtlSeconds) ??
+    positiveNumber(process.env.ALIBABA_TOKEN_PLAN_ACTIVITY_TTL_SECONDS) ??
+    positiveNumber(process.env.TOKEN_PLAN_ACTIVITY_TTL_S) ??
+    DEFAULT_ACTIVITY_TTL_SECONDS;
 
   return {
     monthlyCredits,
@@ -50,6 +58,7 @@ function loadConfig(options: unknown): PluginConfig {
     discountUrl,
     quotaRefreshMs: quotaRefreshSeconds * 1000,
     discountRefreshMs: discountRefreshHours * 60 * 60 * 1000,
+    activityTtlMs: activityTtlSeconds * 1000,
   };
 }
 
@@ -81,6 +90,8 @@ export default Plugin.define({
     let inFlight: Promise<TokenPlanStatus> | null = null;
     let lastQuotaAttemptAtMs = 0;
     let lastDiscountAttemptAtMs = 0;
+    let lastActivityAtMs = 0;
+    let tickTimer: ReturnType<typeof setInterval> | null = null;
     let registration: {
       dispose?: () => void | Promise<void>;
       events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
@@ -107,22 +118,20 @@ export default Plugin.define({
       }
     };
 
-    const ensureFresh = (force: boolean): Promise<TokenPlanStatus> => {
+    const ensureFresh = (forceQuota: boolean, forceDiscounts: boolean): Promise<TokenPlanStatus> => {
       if (inFlight) return inFlight;
       const now = Date.now();
-      const quotaDue = force || lastQuotaAttemptAtMs === 0 || now - lastQuotaAttemptAtMs >= config.quotaRefreshMs;
+      const quotaDue =
+        forceQuota || lastQuotaAttemptAtMs === 0 || now - lastQuotaAttemptAtMs >= config.quotaRefreshMs;
       const discountsDue =
-        force || lastDiscountAttemptAtMs === 0 || now - lastDiscountAttemptAtMs >= config.discountRefreshMs;
+        forceDiscounts || lastDiscountAttemptAtMs === 0 || now - lastDiscountAttemptAtMs >= config.discountRefreshMs;
       if (!quotaDue && !discountsDue) return Promise.resolve(snapshot());
 
       if (quotaDue) lastQuotaAttemptAtMs = now;
       if (discountsDue) lastDiscountAttemptAtMs = now;
 
       inFlight = (async () => {
-        const [quota, discounts] = await Promise.all([
-          quotaDue ? fetchQuota(config.consoleSite, config.monthlyCredits) : Promise.resolve(null),
-          discountsDue ? fetchDiscounts(config.discountUrl) : Promise.resolve(null),
-        ]);
+        const quota = quotaDue ? await fetchQuota(config.consoleSite, config.monthlyCredits) : null;
         if (disposed) return snapshot();
 
         if (quota) {
@@ -136,7 +145,15 @@ export default Plugin.define({
             remainingCredits: quota.remainingCredits,
             fetchedAtMs: Date.now(),
           };
+          if (quota.state !== "ok") {
+            // Like the original plugin: no successful quota read means no discounts either.
+            status = { ...status, discounts: [], discountsError: "quota unavailable" };
+          }
         }
+
+        // Discounts are loaded only after a successful quota read, matching the original plugin.
+        const discounts = discountsDue && status.state === "ok" ? await fetchDiscounts(config.discountUrl) : null;
+        if (disposed) return snapshot();
         if (discounts) {
           status = {
             ...status,
@@ -152,18 +169,33 @@ export default Plugin.define({
       return inFlight;
     };
 
+    // Original-like activity gate: external requests happen only while the TUI is active.
+    const tick = () => {
+      if (disposed || lastActivityAtMs === 0) return;
+      if (Date.now() - lastActivityAtMs > config.activityTtlMs) return;
+      void ensureFresh(false, false).catch(() => {});
+    };
+
     registration = await ctx.rpc.register(TokenPlanRpc, {
-      status: async () => {
-        void ensureFresh(false);
-        return snapshot();
+      // Pure cache read. The TUI also polls it as a fallback for missed events.
+      status: async () => snapshot(),
+      // TUI presence signal (setup, keypress, paste, focus).
+      activity: async () => {
+        lastActivityAtMs = Date.now();
+        tick();
+        return { ok: true };
       },
-      refresh: async () => await ensureFresh(true),
     });
 
+    tickTimer = setInterval(tick, SCHEDULER_TICK_MS);
     emitUpdated();
 
     return () => {
       disposed = true;
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
       try {
         void registration?.dispose?.();
       } catch {

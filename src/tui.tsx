@@ -6,7 +6,8 @@ import type { TokenPlanStatus } from "./core/types.ts";
 import { TokenPlanRpc } from "./rpc.ts";
 
 const PLUGIN_ID = "alibaba-token-plan";
-const POLL_MS = 5_000;
+const POLL_MS = 60_000;
+const ACTIVITY_THROTTLE_MS = 15_000;
 const GREEN = "#4ADE80";
 const AMBER = "#FBBF24";
 const RED = "#F87171";
@@ -117,6 +118,60 @@ export default Plugin.define({
     } catch {
       unsubscribe = undefined;
     }
+
+    // Presence signalling (original-like activity gate): the server queries
+    // external sources only while the TUI is receiving user input.
+    let lastActivityAtMs = 0;
+    let activityRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let activityRetryDelayMs = 1000;
+    const scheduleActivityRetry = () => {
+      if (disposed || activityRetryTimer) return;
+      const delay = activityRetryDelayMs;
+      activityRetryDelayMs = Math.min(ACTIVITY_THROTTLE_MS, activityRetryDelayMs * 2);
+      activityRetryTimer = setTimeout(() => {
+        activityRetryTimer = null;
+        sendActivity(true);
+      }, delay);
+    };
+    const sendActivity = (force = false) => {
+      if (disposed || !rpcClient?.activity) return;
+      const now = Date.now();
+      if (!force && now - lastActivityAtMs < ACTIVITY_THROTTLE_MS) return;
+      lastActivityAtMs = now;
+      try {
+        Promise.resolve(rpcClient.activity({}))
+          .then(() => {
+            activityRetryDelayMs = 1000;
+            if (activityRetryTimer) {
+              clearTimeout(activityRetryTimer);
+              activityRetryTimer = null;
+            }
+          })
+          .catch(() => {
+            if (lastActivityAtMs === now) lastActivityAtMs = 0;
+            scheduleActivityRetry();
+          });
+      } catch {
+        if (lastActivityAtMs === now) lastActivityAtMs = 0;
+        scheduleActivityRetry();
+      }
+    };
+    const activityListeners: { target: any; event: string }[] = [];
+    const onActivity = () => sendActivity();
+    const listenActivity = (target: any, event: string) => {
+      if (!target?.on || !target?.off) return;
+      try {
+        target.on(event, onActivity);
+        activityListeners.push({ target, event });
+      } catch {
+        // renderer event API is best-effort
+      }
+    };
+    const renderer = (ctx as any).renderer;
+    listenActivity(renderer?.keyInput, "keypress");
+    listenActivity(renderer?.keyInput, "paste");
+    listenActivity(renderer, "focus");
+    sendActivity(true);
 
     const pollTimer = setInterval(() => {
       setNowMs(Date.now());
@@ -238,6 +293,17 @@ export default Plugin.define({
       disposed = true;
       clearInterval(pollTimer);
       clearInterval(tickTimer);
+      if (activityRetryTimer) {
+        clearTimeout(activityRetryTimer);
+        activityRetryTimer = null;
+      }
+      for (const { target, event } of activityListeners) {
+        try {
+          target.off(event, onActivity);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
       try {
         unsubscribe?.();
       } catch {
