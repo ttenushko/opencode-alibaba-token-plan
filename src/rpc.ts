@@ -35,6 +35,19 @@ const discountSchema = {
   additionalProperties: false,
 } as const;
 
+const promoStateSchema = {
+  type: "object",
+  properties: {
+    promo: { type: "string" },
+    percent: { type: "number" },
+    models: { type: "array", items: { type: "string" } },
+    active: { type: "boolean" },
+    nextChangeAtMs: { type: "number" },
+  },
+  required: ["promo", "percent", "models", "active", "nextChangeAtMs"],
+  additionalProperties: false,
+} as const;
+
 export const statusSchema = {
   type: "object",
   properties: {
@@ -48,6 +61,7 @@ export const statusSchema = {
     fetchedAtMs: { type: "number" },
     discounts: { type: "array", items: discountSchema },
     discountsError: { type: "string" },
+    promos: { type: "array", items: promoStateSchema },
   },
   required: [
     "state",
@@ -60,6 +74,7 @@ export const statusSchema = {
     "fetchedAtMs",
     "discounts",
     "discountsError",
+    "promos",
   ],
   additionalProperties: false,
 } as const;
@@ -68,6 +83,10 @@ export const TokenPlanRpc = Rpc.define({
   id: "alibaba-token-plan",
   methods: {
     status: {
+      input: { type: "object", additionalProperties: false },
+      output: statusSchema,
+    },
+    refresh: {
       input: { type: "object", additionalProperties: false },
       output: statusSchema,
     },

@@ -1,0 +1,224 @@
+import plugin from "@opencode/plugin";
+import ui from "@opencode/ui";
+
+const RPC_ID = "alibaba-token-plan";
+
+interface PromoState {
+  promo: string;
+  percent: number;
+  models: string[];
+  active: boolean;
+  nextChangeAtMs: number;
+}
+
+interface TokenPlanStatus {
+  state: "ok" | "no-auth" | "unavailable";
+  message: string;
+  usedFraction: number;
+  resetMs: number;
+  monthlyCredits: number;
+  usedCredits: number;
+  remainingCredits: number;
+  fetchedAtMs: number;
+  discountsError: string;
+  promos: PromoState[];
+}
+
+interface SlotTarget {
+  server?: string;
+  directory?: string;
+}
+
+function fmtNum(n: number): string {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(n);
+}
+
+function fmtPct(fraction: number): string {
+  return `${(fraction * 100).toFixed(2)}%`;
+}
+
+function fmtDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(totalSec / 86_400);
+  const h = Math.floor((totalSec % 86_400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (d > 0) return `${d}d${h}h`;
+  if (h > 0) return `${h}h${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+
+function fmtLocalTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function fmtLocalDateTime(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function truncate(text: string, max: number): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+}
+
+function promoLabel(promo: string): string {
+  if (promo === "night") return "night";
+  if (promo === "off-peak") return "off-peak";
+  return promo;
+}
+
+function health(usedFraction: number): { color: "status-success" | "status-warning" | "status-danger"; tone: "success" | "warning" | "danger"; label: string } {
+  const p = usedFraction * 100;
+  if (p < 70) return { color: "status-success", tone: "success", label: "ok" };
+  if (p < 90) return { color: "status-warning", tone: "warning", label: "high" };
+  return { color: "status-danger", tone: "danger", label: "near limit" };
+}
+
+export default plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server");
+  const changed = ctx.CreateSignal();
+
+  let status: TokenPlanStatus | null = null;
+  let rpcError = "";
+  let inflight = false;
+  let lastActivityAtMs = 0;
+  let activeProps: SlotTarget = {};
+
+  const fetchStatus = async (force: boolean) => {
+    if (inflight || !Server.IsLive()) return;
+    inflight = true;
+    try {
+      const options = { server: activeProps.server, directory: activeProps.directory };
+      let response;
+      if (force) {
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, options);
+      } else {
+        if (Date.now() - lastActivityAtMs > 15_000) {
+          const activity = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "activity", {}, options);
+          if (activity.ok) lastActivityAtMs = Date.now();
+        }
+        response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, options);
+      }
+      if (response.ok && response.json) {
+        status = response.json;
+        rpcError = "";
+      } else {
+        rpcError = response.error ?? `HTTP ${response.status}`;
+      }
+    } catch (err) {
+      rpcError = err instanceof Error ? err.message : String(err);
+    } finally {
+      inflight = false;
+      changed.Fire();
+    }
+  };
+
+  const renderCard = (t: number) => {
+    const s = status;
+    const subtle = "text-weak" as const;
+
+    if (!s) {
+      return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
+        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text(rpcError ? truncate(rpcError, 120) : "Loading…", { size: 11, color: rpcError ? "status-warning" : subtle }),
+      ]);
+    }
+
+    if (s.state === "no-auth") {
+      return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
+        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text("Not signed in", { size: 11, color: "status-warning" }),
+        ui.text("Run: bl auth login --console", { size: 10, color: subtle }),
+      ]);
+    }
+
+    if (s.state !== "ok") {
+      return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
+        ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+        ui.text("Unavailable", { size: 11, color: "status-warning" }),
+        ui.text(truncate(s.message || rpcError || "no details", 140), { size: 10, color: subtle }),
+      ]);
+    }
+
+    const h = health(s.usedFraction);
+    const children: ReturnType<typeof ui.text>[] = [
+      ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.text(`${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)} used`, {
+          size: 12,
+          weight: "semibold",
+          color: h.color,
+        }),
+        ui.text(h.label, { size: 11, color: subtle }),
+      ]),
+      ui.progressBar({ value: Math.min(100, Math.max(0, s.usedFraction * 100)), max: 100, tone: h.tone, height: 5 }),
+      ui.text(`${fmtNum(s.usedCredits)} / ${fmtNum(s.monthlyCredits)} cr`, { size: 11, color: subtle }),
+    ];
+
+    if (s.resetMs > 0) {
+      children.push(ui.text(`↻ resets ${fmtLocalDateTime(s.resetMs)}`, { size: 11, color: subtle }));
+    }
+
+    if (s.discountsError) {
+      children.push(ui.text(`discounts: ${truncate(s.discountsError, 90)}`, { size: 11, color: "status-warning" }));
+    } else if (s.promos.length === 0) {
+      children.push(ui.text("discounts: none", { size: 11, color: subtle }));
+    } else {
+      for (const promo of s.promos) {
+        const remaining = fmtDuration(promo.nextChangeAtMs - t);
+        const at = fmtLocalTime(promo.nextChangeAtMs);
+        const line = promo.active
+          ? `${promoLabel(promo.promo)} ${promo.percent}% ON · until ${at} (${remaining})`
+          : `${promoLabel(promo.promo)} ${promo.percent}% OFF · in ${remaining} (at ${at})`;
+        children.push(ui.text(line, { size: 11, weight: "semibold", color: promo.active ? "status-success" : "status-warning" }));
+        children.push(
+          ui.text(promo.models.join(", "), {
+            size: 10,
+            color: promo.active ? "text-base" : subtle,
+          }),
+        );
+      }
+    }
+
+    return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, children);
+  };
+
+  ctx.AddSlot({
+    id: "token-plan-sidebar",
+    at: "sidebar.footer",
+    order: 50,
+    render: (view, props) => {
+      activeProps = { server: props.server, directory: props.directory };
+      if (!status && !inflight) task.spawn(() => fetchStatus(true));
+      return view.Memo("alibaba-token-plan", `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`, () =>
+        renderCard(Date.now()),
+      );
+    },
+  });
+
+  ctx.AddCommand({
+    id: "refresh",
+    title: "Alibaba Token Plan: Refresh",
+    run: () => {
+      task.spawn(() => fetchStatus(true));
+    },
+  });
+
+  // While a Desktop window is open, poll the cached status and keep the server
+  // activity gate alive so quota refreshes happen at most once per minute.
+  const pollTimer = setInterval(() => {
+    task.spawn(() => fetchStatus(false));
+  }, 5000);
+  const clockTimer = setInterval(() => changed.Fire(), 1000);
+  task.signal.addEventListener("abort", () => {
+    clearInterval(pollTimer);
+    clearInterval(clockTimer);
+  });
+});

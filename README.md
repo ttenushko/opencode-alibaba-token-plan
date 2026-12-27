@@ -12,6 +12,7 @@ An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Stu
 - **Fail-closed discount parser**: if Alibaba changes the page structure, the plugin shows `discounts: unavailable` instead of stale or partial data. The parser is tested against the current page wording.
 - **Activity gate**: like the original plugin, external requests happen only while the TUI is active (keypress/paste/focus within `activityTtlSeconds`, default 300 s). Discounts are loaded only after a successful `bl` quota read; if `bl` is missing or not signed in, the quota shows an error and discounts show `quota unavailable`.
 - **Compact home footer**: on the OpenCode home screen the plugin also renders a one-line summary (`● 9.12% | night ON 2h14m`).
+- **OpenCode Desktop GUI**: a small card in the session sidebar footer shows the same quota, progress bar, reset time and discount countdowns. It uses the Desktop GUI plugin API (contract `1.22`, `server-rpc` capability) and asks Desktop for permission before running.
 - **No Python, no bash**: everything is TypeScript/TSX and runs inside OpenCode. `bl` (Bailian CLI) is only needed to read your quota.
 
 ## Requirements
@@ -55,7 +56,7 @@ Then register the local plugin directory in your global `~/.config/opencode/open
 
 On Windows the config path is `%USERPROFILE%\.config\opencode\opencode.json`.
 
-Restart is not required for config changes; use `/reload` in the TUI if the plugin does not appear immediately. The sidebar panel is added to `sidebar.content`; the compact summary is added to the home footer.
+Restart is not required for config changes; use `/reload` in the TUI (or `opencode reload` / the bundled `opencode-cli reload`) if the plugin does not appear immediately. The TUI sidebar panel is added to `sidebar.content`; the compact summary is added to the home footer. In OpenCode Desktop, enable the plugin when the app lists its requested `server-rpc` capability; the card appears in the session sidebar footer.
 
 ## Configuration
 
@@ -96,8 +97,8 @@ The plugin implements this as:
 - Discount parsing is intentionally fail-closed and depends on the English help-page wording. If Alibaba changes the text, the plugin shows `discounts: unavailable` until the parser is updated.
 - Only public holidays and weekends are considered; special one-off Alibaba promotions outside the parsed patterns are not shown.
 - Prices per model and free-quota annotations from the console are not shown yet.
-- The current UI is a TUI plugin. A Desktop GUI part (`./gui-experimental`) is not included yet.
-- `bl` is queried by the server only while the TUI is active (the activity gate); there is no background daemon, no query at boot, and no query while OpenCode is closed or idle longer than the TTL.
+- The Desktop GUI part uses the experimental GUI plugin API (contract `1.22`); it currently adds a compact card to `sidebar.footer` rather than a full standalone panel.
+- `bl` is queried by the server only while a TUI or Desktop GUI is active (the activity gate); there is no background daemon, no query at boot, and no query while OpenCode is closed or idle longer than the TTL.
 - Event-driven refresh after a model response (instead of activity-gated polling) is a planned optimization; the current behavior follows the original plugin first.
 
 ## Development
@@ -111,6 +112,10 @@ npm test
 Project layout:
 
 ```text
+gui/
+  plugin.toml       Desktop GUI manifest (contract 1.22, server-rpc)
+  init.ts           Desktop sidebar-footer card (RPC client)
+  tsconfig.json     GUI-specific typecheck config
 src/
   index.ts          server plugin (RPC, bl calls, caching)
   tui.tsx           TUI plugin (sidebar + compact footer)

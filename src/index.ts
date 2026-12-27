@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { fetchQuota, initialStatus } from "./core/bl.ts";
 import { parseDiscounts } from "./core/discounts.ts";
+import { groupDiscounts } from "./core/schedule.ts";
 import type { DiscountPromo, TokenPlanStatus } from "./core/types.ts";
 import { TokenPlanRpc } from "./rpc.ts";
 
@@ -97,17 +98,28 @@ export default Plugin.define({
       events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
     } | null = null;
 
-    const snapshot = (): TokenPlanStatus => ({
-      ...status,
-      discounts: status.discounts.map((d) => ({
-        ...d,
-        models: [...d.models],
-        schedule: {
-          ...d.schedule,
-          windows: d.schedule.windows.map((w) => ({ ...w, days: [...w.days] })),
-        },
-      })),
-    });
+    const snapshot = (): TokenPlanStatus => {
+      const now = Date.now();
+      const promos = groupDiscounts(status.discounts, now).map((g) => ({
+        promo: g.promo,
+        percent: g.percent,
+        models: [...g.models],
+        active: g.state.active,
+        nextChangeAtMs: g.state.nextChangeAtMs,
+      }));
+      return {
+        ...status,
+        promos,
+        discounts: status.discounts.map((d) => ({
+          ...d,
+          models: [...d.models],
+          schedule: {
+            ...d.schedule,
+            windows: d.schedule.windows.map((w) => ({ ...w, days: [...w.days] })),
+          },
+        })),
+      };
+    };
 
     const emitUpdated = () => {
       if (disposed) return;
@@ -179,7 +191,9 @@ export default Plugin.define({
     registration = await ctx.rpc.register(TokenPlanRpc, {
       // Pure cache read. The TUI also polls it as a fallback for missed events.
       status: async () => snapshot(),
-      // TUI presence signal (setup, keypress, paste, focus).
+      // Explicit refresh used by the Desktop GUI on mount and by its Refresh command.
+      refresh: async () => await ensureFresh(true, true),
+      // TUI/GUI presence signal (setup, keypress, paste, focus).
       activity: async () => {
         lastActivityAtMs = Date.now();
         tick();

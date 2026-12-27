@@ -25,6 +25,15 @@ export interface DiscountPromo {
   schedule: DiscountSchedule;
 }
 
+/** Precomputed ON/OFF state for clients that cannot run the holiday calendar (GUI). */
+export interface PromoState {
+  promo: string;
+  percent: number;
+  models: string[];
+  active: boolean;
+  nextChangeAtMs: number;
+}
+
 export interface TokenPlanStatus {
   state: TokenPlanState;
   message: string;
@@ -38,4 +47,5 @@ export interface TokenPlanStatus {
   fetchedAtMs: number;
   discounts: DiscountPromo[];
   discountsError: string;
+  promos: PromoState[];
 }
