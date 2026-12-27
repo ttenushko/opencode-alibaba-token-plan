@@ -89,15 +89,50 @@ export default plugin.defineWindow((ctx) => {
   let rpcError = "";
   let inflight = false;
   let lastActivityAtMs = 0;
+  let lastForceAtMs = 0;
   let activeProps: SlotTarget = {};
 
+  // Debug log for troubleshooting the Desktop half. Written to the plugin data
+  // dir; the location can be shown with App.PluginDataDir().
+  const writeDebug = (event: string) => {
+    try {
+      const App = ctx.GetService("App");
+      const payload = {
+        at: new Date().toISOString(),
+        event,
+        rpcError,
+        activeProps,
+        status: status
+          ? {
+              state: status.state,
+              message: status.message,
+              fetchedAtMs: status.fetchedAtMs,
+              usedFraction: status.usedFraction,
+              discountsError: status.discountsError,
+            }
+          : null,
+      };
+      void App.WriteDataFileAsync("gui-debug.json", JSON.stringify(payload, null, 2)).catch(() => {});
+    } catch {
+      // diagnostics must never break rendering
+    }
+  };
+
   const fetchStatus = async (force: boolean) => {
-    if (inflight || !Server.IsLive()) return;
+    if (inflight) return;
+    if (!Server.IsLive()) {
+      rpcError = "server is not live";
+      writeDebug("skip: server not live");
+      changed.Fire();
+      return;
+    }
+    const needsForce = force || (status?.state !== "ok" && Date.now() - lastForceAtMs >= 30_000);
     inflight = true;
     try {
       const options = { server: activeProps.server, directory: activeProps.directory };
       let response;
-      if (force) {
+      if (needsForce) {
+        lastForceAtMs = Date.now();
         response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "refresh", {}, options);
       } else {
         if (Date.now() - lastActivityAtMs > 15_000) {
@@ -116,6 +151,7 @@ export default plugin.defineWindow((ctx) => {
       rpcError = err instanceof Error ? err.message : String(err);
     } finally {
       inflight = false;
+      writeDebug(needsForce ? "refresh" : "poll");
       changed.Fire();
     }
   };
@@ -140,10 +176,11 @@ export default plugin.defineWindow((ctx) => {
     }
 
     if (s.state !== "ok") {
+      const loading = s.message === "loading...";
       return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, [
         ui.text("Token Plan", { size: 12, weight: "semibold", color: "text-strong" }),
-        ui.text("Unavailable", { size: 11, color: "status-warning" }),
-        ui.text(truncate(s.message || rpcError || "no details", 140), { size: 10, color: subtle }),
+        ui.text(loading ? "Loading…" : "Unavailable", { size: 11, color: loading ? subtle : "status-warning" }),
+        ui.text(truncate(rpcError || s.message || "no details", 140), { size: 10, color: subtle }),
       ]);
     }
 
@@ -192,9 +229,20 @@ export default plugin.defineWindow((ctx) => {
 
   const renderTitlebar = (t: number) => {
     const s = status;
-    if (!s) return ui.text("TP …", { size: 11, color: "text-weaker" });
+    if (!s) {
+      return ui.text(rpcError ? `TP: ${truncate(rpcError, 32)}` : "TP …", {
+        size: 11,
+        color: rpcError ? "status-warning" : "text-weaker",
+      });
+    }
     if (s.state === "no-auth") return ui.text("TP: sign in", { size: 11, color: "status-warning" });
-    if (s.state !== "ok") return ui.text("TP: unavailable", { size: 11, color: "status-warning" });
+    if (s.state !== "ok") {
+      if (s.message === "loading...") return ui.text("TP …", { size: 11, color: "text-weaker" });
+      return ui.text(`TP: ${truncate(s.message || rpcError || "unavailable", 36)}`, {
+        size: 11,
+        color: "status-warning",
+      });
+    }
 
     const h = health(s.usedFraction);
     const promo = s.promos.find((p) => p.active) ?? s.promos[0];
@@ -248,11 +296,13 @@ export default plugin.defineWindow((ctx) => {
   try {
     Server.OnEvent<TokenPlanStatus>("rpc.alibaba-token-plan.updated", { allServers: true } as any).Connect((event) => {
       const next = event?.data;
-      if (next && typeof next === "object" && "state" in next) {
-        status = next;
-        rpcError = "";
-        changed.Fire();
-      }
+      if (!next || typeof next !== "object" || !("state" in next)) return;
+      // Do not let the server's initial "loading..." snapshot overwrite a good state.
+      if (next.state === "unavailable" && next.message === "loading..." && status?.state === "ok") return;
+      status = next;
+      rpcError = "";
+      writeDebug("event:updated");
+      changed.Fire();
     });
   } catch {
     // Fallback polling below still keeps the card up to date.
