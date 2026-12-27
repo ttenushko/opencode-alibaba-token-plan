@@ -26,8 +26,16 @@ interface TokenPlanStatus {
   promos: PromoState[];
 }
 
+// The Desktop GUI plugin sandbox has no `Intl`; format manually.
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
 function fmtNum(n: number): string {
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(n);
+  const rounded = Math.round(n * 10) / 10;
+  const [intPart = "0", fracPart] = rounded.toFixed(Number.isInteger(rounded) ? 0 : 1).split(".");
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fracPart ? `${grouped}.${fracPart}` : grouped;
 }
 
 function fmtPct(fraction: number): string {
@@ -47,17 +55,13 @@ function fmtDuration(ms: number): string {
 }
 
 function fmtLocalTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 function fmtLocalDateTime(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const d = new Date(ms);
+  return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 function truncate(text: string, max: number): string {
