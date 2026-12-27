@@ -64,7 +64,7 @@ export function runBl(args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{
       if (process.platform === "win32") {
         // npm-installed `bl` is a .cmd shim on Windows. Run it through cmd.exe
         // explicitly instead of spawn({ shell: true }) to avoid Node's shell-args warning.
-        const line = `""${blBin().replace(/"/g, '""')}" ${args.map(quoteForCmd).join(" ")}"`;
+        const line = [blBin(), ...args].map(quoteForCmd).join(" ");
         execFile(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", line], options, (err, stdout, stderr) =>
           resolve({ err, stdout: stdout ?? "", stderr: stderr ?? "" }),
         );
