@@ -161,7 +161,6 @@ export default plugin.defineWindow((ctx) => {
   let inflight = false;
   let busy = false;
   let lastForceAtMs = 0;
-  let discountsExpanded = false;
 
   const tr = (key: string, args?: Record<string, unknown>): string => I18n.T(key, args);
 
@@ -382,19 +381,7 @@ export default plugin.defineWindow((ctx) => {
     );
 
     const discountChildren: ReturnType<typeof ui.text>[] = [
-      ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
-        ui.text(tr("discounts.title"), { size: 14, weight: "semibold", color: "text-strong" }),
-        s.promos.length > 0 && !s.discountsError
-          ? ui.button({
-              text: discountsExpanded ? tr("discounts.hide_models") : tr("discounts.show_models"),
-              size: "small",
-              onPress: view.Handler(() => {
-                discountsExpanded = !discountsExpanded;
-                changed.Fire();
-              }),
-            })
-          : null,
-      ]),
+      ui.text(tr("discounts.title"), { size: 14, weight: "semibold", color: "text-strong" }),
     ];
 
     if (s.discountsError) {
@@ -415,8 +402,8 @@ export default plugin.defineWindow((ctx) => {
           : tr("discounts.in", { time: at });
         discountChildren.push(
           ui.col({ w: "full", gap: 2, px: 10, py: 8, fill: "surface-2", radius: 6 }, [
-            ui.row({ w: "full", gap: 8, align: "center" }, [
-              ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)} (${when})`, {
+            ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
+              ui.text(`${promo.active ? "✓" : "✗"} ${promoLabel(promo.promo)}`, {
                 size: 13,
                 weight: "semibold",
                 color,
@@ -427,9 +414,8 @@ export default plugin.defineWindow((ctx) => {
                 color: promo.active ? "status-success" : subtle,
               }),
             ]),
-            discountsExpanded
-              ? ui.text(I18n.List(promo.models), { size: 11, color: promo.active ? "text-base" : subtle })
-              : null,
+            ui.text(when, { size: 12, color: promo.active ? "status-success" : "text-weak" }),
+            ui.text(I18n.List(promo.models), { size: 11, color: promo.active ? "text-base" : subtle }),
           ]),
         );
       }

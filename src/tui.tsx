@@ -193,15 +193,17 @@ export default Plugin.define({
         <box flexDirection="column">
           {groups.map((g) => {
             const at = fmtBoundary(g.state.nextChangeAtMs, now, t);
-            const line = g.state.active
-              ? `✓ ${promoLabel(g.promo, t)} (${t("tui.until", { time: at })}) ${g.percent}%`
-              : `✗ ${promoLabel(g.promo, t)} (${t("tui.in", { time: at })}) ${g.percent}%`;
+            const when = g.state.active
+              ? t("tui.until", { time: at })
+              : t("tui.in", { time: at });
             const color = g.state.active ? GREEN : RED;
+            const head = `${g.state.active ? "✓" : "✗"} ${promoLabel(g.promo, t)} ${g.percent}%`;
             return (
               <box flexDirection="column">
-                <text fg={color}>{line}</text>
+                <text fg={color}>{head}</text>
+                <text fg={g.state.active ? GREEN : subtle}>{`  ${when}`}</text>
                 {g.models.map((model) => (
-                  <text fg={g.state.active ? GREEN : subtle}>{` ${model}`}</text>
+                  <text fg={g.state.active ? GREEN : subtle}>{`  ${model}`}</text>
                 ))}
               </box>
             );
