@@ -1,0 +1,127 @@
+# opencode-alibaba-token-plan
+
+An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Studio Token Plan (Personal Edition)**. It shows your monthly quota usage and the live discount windows for the models in the OpenCode TUI sidebar — without Python or bash scripts.
+
+## Features
+
+- **Quota usage**: used/total Credits, percentage, a progress bar, and the quota reset time in your local timezone.
+- **Discount windows**: parses the official Token Plan page for `Limited-time ... discount` blocks (`night`, `off-peak`, and generic daily windows), groups models by promotion, and shows:
+  - `ON` with the end time and a live countdown, or `OFF` with the time until the next window;
+  - the models covered by the promotion.
+- **Chinese public holidays**: built in via [`chinese-days`](https://www.npmjs.com/package/chinese-days). For the off-peak promotion, weekends (including makeup workdays) and Chinese public holidays are treated as off-peak all day, matching the official rules.
+- **Fail-closed discount parser**: if Alibaba changes the page structure, the plugin shows `discounts: unavailable` instead of stale or partial data. The parser is tested against the current page wording.
+- **Compact home footer**: on the OpenCode home screen the plugin also renders a one-line summary (`● 9.12% | night ON 2h14m`).
+- **No Python, no bash**: everything is TypeScript/TSX and runs inside OpenCode. `bl` (Bailian CLI) is only needed to read your quota.
+
+## Requirements
+
+- OpenCode v2 (tested with the OpenCode 2.6.7 plugin/runtime API).
+- Node.js 22+ for local development/tests.
+- [Bailian CLI](https://www.npmjs.com/package/bailian-cli) (`bl`), used to query Token Plan usage. It is an npm package, so Python is not needed:
+
+  ```sh
+  npm install -g bailian-cli
+  bl auth login --console
+  ```
+
+  Make sure `bl --version` works in the shell and in the environment where OpenCode runs.
+
+## Installation
+
+The package is not published to npm yet. Clone it and install its dependencies:
+
+```sh
+git clone https://github.com/ttenushko/opencode-alibaba-token-plan.git
+cd opencode-alibaba-token-plan
+npm install
+```
+
+Then register the local plugin directory in your global `~/.config/opencode/opencode.json` (or project `opencode.json`):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-alibaba-token-plan",
+      "options": {
+        "monthlyCredits": 80000
+      }
+    }
+  ]
+}
+```
+
+On Windows the config path is `%USERPROFILE%\.config\opencode\opencode.json`.
+
+Restart is not required for config changes; use `/reload` in the TUI if the plugin does not appear immediately. The sidebar panel is added to `sidebar.content`; the compact summary is added to the home footer.
+
+## Configuration
+
+Options can be set in the `options` object of the plugin entry or via environment variables (options win over env):
+
+| Option | Environment variable | Default | Description |
+|---|---|---|---|
+| `monthlyCredits` | `ALIBABA_TOKEN_PLAN_MONTHLY_CREDITS` (legacy: `TOKEN_PLAN_MONTHLY_CREDITS`) | `80000` | Monthly plan quota in Credits. The API returns only the used fraction, not the total. Plan totals: Lite `20000`, Essential `45000`, Standard `80000`, Pro `200000`. |
+| `consoleSite` | `ALIBABA_TOKEN_PLAN_CONSOLE_SITE` | `international` | `--console-site` passed to `bl usage token-plan`. Use `international` for the Singapore region. |
+| `discountUrl` | `ALIBABA_TOKEN_PLAN_DISCOUNT_URL` | official overview page | Page parsed for discount windows. |
+| `quotaRefreshSeconds` | — | `60` | Minimum interval between `bl` quota queries. |
+| `discountRefreshHours` | — | `6` | Minimum interval between official-page fetches. |
+
+`ALIBABA_TOKEN_PLAN_BL_BIN` overrides the `bl` executable path (useful for custom installs or tests).
+
+## How it works
+
+- **Server part** (`src/index.ts`, `@opencode/plugin`): registers the `alibaba-token-plan` RPC contract and runs `bl usage token-plan --console-site <site> --output json` with `BAILIAN_CALLER_*` marker env vars. It caches the last status, refreshes on demand (triggered by the TUI's `status` polls, at most once per interval), and emits an `updated` RPC event.
+- **TUI part** (`src/tui.tsx`, `@opencode/plugin/tui`): polls the RPC status every 5 s, rerenders the discount countdown every second, and renders the sidebar panel/footer.
+- **Discount parser** (`src/core/discounts.ts`): converts the help-page HTML to plain text, parses `night`, `off-peak`, and generic `Between HH:MM and HH:MM (UTC±N), <models> enjoy N% off` blocks, and validates model lists, offsets, and peak ranges. Unknown or malformed blocks invalidate the whole list.
+- **Schedules** (`src/core/schedule.ts`): evaluates active windows in the rule's UTC offset, applies Chinese public holiday rules from `chinese-days`, and finds the next transition by scanning future local midnights and window boundaries.
+
+## Chinese holidays
+
+Official rule for the off-peak promotion: peak hours are 09:00–12:00 and 14:00–18:00 Monday–Friday (UTC+8); all other times are off-peak, and weekends (including makeup workdays) and Chinese public holidays are off-peak all day.
+
+The plugin implements this as:
+
+- Saturday/Sunday → off-peak all day (even if `chinese-days` marks the day as a makeup workday).
+- Monday–Friday → if `chinese-days` says the date is a non-working public holiday, off-peak all day; otherwise the weekday windows apply.
+
+`chinese-days` currently contains holiday data through 2026; update the dependency when newer data is released, otherwise holidays in later years will be treated as regular weekdays. Regular weekends still work for any year.
+
+## Known limitations
+
+- The official API does not expose the total monthly quota; configure it via `monthlyCredits`. If omitted, 80,000 Credits (Standard) is assumed.
+- Discount parsing is intentionally fail-closed and depends on the English help-page wording. If Alibaba changes the text, the plugin shows `discounts: unavailable` until the parser is updated.
+- Only public holidays and weekends are considered; special one-off Alibaba promotions outside the parsed patterns are not shown.
+- Prices per model and free-quota annotations from the console are not shown yet.
+- The current UI is a TUI plugin. A Desktop GUI part (`./gui-experimental`) is not included yet.
+- `bl` is queried only when the TUI polls status; there is no background daemon and no query while OpenCode is closed.
+
+## Development
+
+```sh
+npm install
+npm run typecheck
+npm test
+```
+
+Project layout:
+
+```text
+src/
+  index.ts          server plugin (RPC, bl calls, caching)
+  tui.tsx           TUI plugin (sidebar + compact footer)
+  rpc.ts            typed RPC contract and JSON schemas
+  core/
+    bl.ts           bl executable bridge and quota response mapping
+    discounts.ts    help-page HTML parser (fail-closed)
+    schedule.ts     schedule evaluation + Chinese holidays + next transition
+    types.ts        shared types
+tests/
+  discounts.test.ts parser tests
+  schedule.test.ts  timezone/holiday/transition tests
+```
+
+## License
+
+MIT
