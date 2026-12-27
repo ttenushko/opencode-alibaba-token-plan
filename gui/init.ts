@@ -63,6 +63,14 @@ function truncate(text: string, max: number): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
+/** Server.RpcAsync returns the HTTP body of /api/rpc, which is `{ output: <method output> }`. */
+function unwrapStatus(json: unknown): TokenPlanStatus | null {
+  if (!json || typeof json !== "object") return null;
+  const candidate =
+    "output" in json && json.output && typeof json.output === "object" ? (json as { output: unknown }).output : json;
+  return candidate && typeof candidate === "object" && "state" in candidate ? (candidate as TokenPlanStatus) : null;
+}
+
 function promoLabel(promo: string): string {
   if (promo === "night") return "night";
   if (promo === "off-peak") return "off-peak";
@@ -140,9 +148,14 @@ export default plugin.defineWindow((ctx) => {
         }
         response = await Server.RpcAsync<TokenPlanStatus>(RPC_ID, "status", {}, {});
       }
-      if (response.ok && response.json) {
-        status = response.json;
-        rpcError = "";
+      if (response.ok) {
+        const next = unwrapStatus(response.json);
+        if (next) {
+          status = next;
+          rpcError = "";
+        } else {
+          rpcError = `unexpected RPC response: ${truncate(JSON.stringify(response.json ?? null), 80)}`;
+        }
       } else {
         rpcError = response.error ?? `HTTP ${response.status}`;
       }
