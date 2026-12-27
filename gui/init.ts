@@ -190,6 +190,22 @@ export default plugin.defineWindow((ctx) => {
     return ui.col({ w: "full", gap: 4, px: 12, py: 8 }, children);
   };
 
+  const renderTitlebar = (t: number) => {
+    const s = status;
+    if (!s) return ui.text("TP …", { size: 11, color: "text-weaker" });
+    if (s.state === "no-auth") return ui.text("TP: sign in", { size: 11, color: "status-warning" });
+    if (s.state !== "ok") return ui.text("TP: unavailable", { size: 11, color: "status-warning" });
+
+    const h = health(s.usedFraction);
+    const promo = s.promos.find((p) => p.active) ?? s.promos[0];
+    let label = `TP ${h.tone === "success" ? "●" : h.tone === "warning" ? "▲" : "■"} ${fmtPct(s.usedFraction)}`;
+    if (promo) {
+      const remaining = fmtDuration(promo.nextChangeAtMs - t);
+      label += ` · ${promoLabel(promo.promo)} ${promo.active ? "ON" : "OFF"} ${remaining}`;
+    }
+    return ui.text(label, { size: 11, color: h.color });
+  };
+
   ctx.AddSlot({
     id: "token-plan-sidebar",
     at: "sidebar.footer",
@@ -199,6 +215,22 @@ export default plugin.defineWindow((ctx) => {
       if (!status && !inflight) task.spawn(() => fetchStatus(true));
       return view.Memo("alibaba-token-plan", `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`, () =>
         renderCard(Date.now()),
+      );
+    },
+  });
+
+  // Always visible in the title bar, even when the session sidebar is collapsed.
+  ctx.AddSlot({
+    id: "token-plan-titlebar",
+    at: "titlebar.end",
+    order: 50,
+    render: (view, props) => {
+      activeProps = { server: props.server, directory: props.directory };
+      if (!status && !inflight) task.spawn(() => fetchStatus(true));
+      return view.Memo(
+        "alibaba-token-plan-titlebar",
+        `${changed.Version()}:${status?.fetchedAtMs ?? 0}:${status?.state ?? ""}`,
+        () => renderTitlebar(Date.now()),
       );
     },
   });
