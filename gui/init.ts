@@ -83,6 +83,17 @@ function promoLabel(promo: string): string {
   return promo;
 }
 
+/** Guard against stale RPC/event snapshots from another plugin instance/location. */
+function isNewerStatus(next: TokenPlanStatus, current: TokenPlanStatus | null): boolean {
+  if (!current) return true;
+  const nextAt = next.fetchedAtMs ?? 0;
+  const curAt = current.fetchedAtMs ?? 0;
+  if (nextAt < curAt) return false;
+  // An initial "loading..." snapshot must never replace a good value.
+  if (next.state === "unavailable" && next.message === "loading..." && !nextAt && current.state === "ok") return false;
+  return true;
+}
+
 function health(usedFraction: number): { color: "status-success" | "status-warning" | "status-danger"; tone: "success" | "warning" | "danger"; label: string } {
   const p = usedFraction * 100;
   if (p < 70) return { color: "status-success", tone: "success", label: "ok" };
@@ -166,7 +177,7 @@ export default plugin.defineWindow((ctx) => {
             // Server restarted/reloaded: keep the last known value on screen and
             // ask once for a fresh snapshot instead of flashing "TP…".
             autoRefresh = !needsForce;
-          } else {
+          } else if (isNewerStatus(next, status)) {
             status = next;
             rpcError = "";
           }
@@ -342,14 +353,28 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
-  // While a Desktop window is open, poll the cached status and keep the server
-  // activity gate alive so quota refreshes happen at most once per minute.
-  // We deliberately do not subscribe to server-wide RPC events: the local
-  // server can host plugin instances for several locations, and broadcasts from
-  // another (still loading) instance would overwrite the current status.
+  // The server emits `updated` when a background refresh starts (refreshing:
+  // true) and finishes. Accept newer snapshots only, so an event from another
+  // plugin instance/location cannot overwrite this window's state with an
+  // older or initial "loading..." snapshot.
+  try {
+    Server.OnEvent<TokenPlanStatus>("rpc.alibaba-token-plan.updated", { allServers: true } as any).Connect((event) => {
+      const next = unwrapStatus(event?.data);
+      if (next && isNewerStatus(next, status)) {
+        status = next;
+        rpcError = "";
+        writeDebug("event:updated");
+        changed.Fire();
+      }
+    });
+  } catch {
+    // Fallback polling still keeps the card up to date.
+  }
+
+  // Slow fallback only: normally updates arrive through the event above.
   const pollTimer = setInterval(() => {
     task.spawn(() => fetchStatus(false));
-  }, 10_000);
+  }, 60_000);
   const clockTimer = setInterval(() => changed.Fire(), 1000);
   task.signal.addEventListener("abort", () => {
     clearInterval(pollTimer);
