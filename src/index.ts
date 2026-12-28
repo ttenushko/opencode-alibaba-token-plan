@@ -2,8 +2,11 @@ import { appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
-import { fetchQuota, initialStatus } from "./core/bl.ts";
+import { fetchQuota, normalizeQuotaBackend, type QuotaBackend } from "./core/fetch-quota.ts";
 import { parseDiscounts } from "./core/discounts.ts";
+import { makeTranslate, resolveLocale } from "./core/i18n.ts";
+import { logoutAliyun, openLoginUrl, startOAuthLogin, type LoginFlow } from "./core/login.ts";
+import { initialStatus } from "./core/quota.ts";
 import { groupDiscounts } from "./core/schedule.ts";
 import type { DiscountPromo, TokenPlanStatus } from "./core/types.ts";
 import { TokenPlanRpc } from "./rpc.ts";
@@ -19,6 +22,15 @@ const DEFAULT_RESPONSE_DEBOUNCE_SECONDS = 30;
 const FALLBACK_TICK_MS = 5_000;
 const DISCOUNT_TIMEOUT_MS = 20_000;
 
+interface LoginInfo {
+  state: "pending" | "ok" | "error";
+  authUrl: string;
+  expiresAtMs: number;
+  message: string;
+}
+
+const IDLE_LOGIN: LoginInfo = { state: "ok", authUrl: "", expiresAtMs: 0, message: "" };
+
 function debugLog(scope: string, message: string, data?: unknown) {
   try {
     const file = process.env.ALIBABA_TOKEN_PLAN_DEBUG_LOG?.trim() || join(tmpdir(), "opencode-alibaba-token-plan.log");
@@ -31,6 +43,7 @@ function debugLog(scope: string, message: string, data?: unknown) {
 
 interface PluginConfig {
   monthlyCredits: number;
+  quotaBackend: QuotaBackend;
   consoleSite: string;
   discountUrl: string;
   quotaRefreshMs: number;
@@ -52,6 +65,10 @@ function loadConfig(options: unknown): PluginConfig {
     positiveNumber(process.env.ALIBABA_TOKEN_PLAN_MONTHLY_CREDITS) ??
     positiveNumber(process.env.TOKEN_PLAN_MONTHLY_CREDITS) ??
     80_000;
+
+  const quotaBackend = normalizeQuotaBackend(
+    opts.quotaBackend ?? process.env.ALIBABA_TOKEN_PLAN_QUOTA_BACKEND,
+  );
 
   const consoleSite =
     (typeof opts.consoleSite === "string" && /^[a-z0-9-]+$/.test(opts.consoleSite) && opts.consoleSite) ||
@@ -80,6 +97,7 @@ function loadConfig(options: unknown): PluginConfig {
 
   return {
     monthlyCredits,
+    quotaBackend,
     consoleSite,
     discountUrl,
     quotaRefreshMs: quotaRefreshSeconds * 1000,
@@ -114,6 +132,7 @@ export default Plugin.define({
   async setup(ctx) {
     const location = (ctx as any).location?.directory ?? "";
     const config = loadConfig(ctx.options);
+    const translate = makeTranslate(resolveLocale((ctx as any)?.options?.locale));
     debugLog("setup", "plugin loaded", { location, config: { ...config, discountUrl: config.discountUrl } });
     let status: TokenPlanStatus = initialStatus(config.monthlyCredits);
     let disposed = false;
@@ -124,9 +143,11 @@ export default Plugin.define({
     let fallbackTimer: ReturnType<typeof setInterval> | null = null;
     let responseTimer: ReturnType<typeof setTimeout> | null = null;
     let discountTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingLogin: LoginFlow | null = null;
+    let loginInfo: LoginInfo = { ...IDLE_LOGIN };
     let registration: {
       dispose?: () => void | Promise<void>;
-      events?: { emit?: (name: "updated", data: any) => void | Promise<void> };
+      events?: { emit?: (name: "updated" | "login", data: any) => void | Promise<void> };
     } | null = null;
     let responseHook: { dispose?: () => void | Promise<void> } | null = null;
 
@@ -170,6 +191,37 @@ export default Plugin.define({
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         debugLog("rpc.emit", "updated threw", { location, message });
+      }
+    };
+
+    const emitLogin = () => {
+      if (disposed) return;
+      try {
+        const result = registration?.events?.emit?.("login", { ...loginInfo });
+        if (result && typeof (result as Promise<void>).then === "function") {
+          (result as Promise<void>).catch((err) => {
+            const message = err instanceof Error ? err.message : String(err);
+            debugLog("rpc.emit", "login failed", { location, message });
+          });
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        debugLog("rpc.emit", "login threw", { location, message });
+      }
+    };
+
+    const finishLogin = async (flow: LoginFlow) => {
+      const outcome = await flow.completion;
+      if (disposed || pendingLogin !== flow) return;
+      pendingLogin = null;
+      debugLog("login", outcome.ok ? "ok" : "error", { location, message: outcome.message });
+      if (outcome.ok) {
+        loginInfo = { ...IDLE_LOGIN };
+        await ensureFresh(true, true).catch(() => {});
+        emitLogin();
+      } else {
+        loginInfo = { state: "error", authUrl: "", expiresAtMs: 0, message: outcome.message };
+        emitLogin();
       }
     };
 
@@ -225,11 +277,18 @@ export default Plugin.define({
       inFlight = (async () => {
         let nextStatus = status;
         try {
-          const quota = quotaDue ? await fetchQuota(config.consoleSite, config.monthlyCredits) : null;
+          const quota = quotaDue
+            ? await fetchQuota(config.quotaBackend, config.consoleSite, config.monthlyCredits)
+            : null;
           if (disposed) return snapshot();
 
           if (quota) {
-            debugLog("quota", quota.state, { location, message: quota.message, usedFraction: quota.usedFraction });
+            debugLog("quota", quota.state, {
+              location,
+              via: quota.via,
+              message: quota.message,
+              usedFraction: quota.usedFraction,
+            });
             nextStatus = {
               ...nextStatus,
               state: quota.state,
@@ -316,6 +375,70 @@ export default Plugin.define({
         if (stale) void ensureFresh(false, false).catch(() => {});
         return { ok: true };
       },
+      // Start (or return the already pending) in-process Alibaba Cloud OAuth login.
+      login: async (input) => {
+        const openBrowser = Boolean((input as { openBrowser?: boolean } | undefined)?.openBrowser);
+        debugLog("rpc.login", "called", {
+          location,
+          pending: Boolean(pendingLogin),
+          openBrowser,
+        });
+        if (pendingLogin) {
+          if (openBrowser && loginInfo.authUrl) openLoginUrl(loginInfo.authUrl);
+          return { ...loginInfo };
+        }
+        try {
+          const flow = await startOAuthLogin({ consoleSite: config.consoleSite, t: translate });
+          if (disposed) {
+            flow.cancel();
+            return { state: "error", authUrl: "", expiresAtMs: 0, message: "plugin is shutting down" };
+          }
+          pendingLogin = flow;
+          loginInfo = {
+            state: "pending",
+            authUrl: flow.authUrl,
+            expiresAtMs: flow.expiresAtMs,
+            message: "",
+          };
+          if (openBrowser) openLoginUrl(flow.authUrl);
+          emitLogin();
+          void finishLogin(flow);
+          debugLog("login", "pending", { location, expiresAtMs: flow.expiresAtMs });
+          return { ...loginInfo };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          loginInfo = { state: "error", authUrl: "", expiresAtMs: 0, message };
+          debugLog("login", "start failed", { location, message });
+          emitLogin();
+          return { ...loginInfo };
+        }
+      },
+      loginCancel: async () => {
+        if (!pendingLogin) return { ok: false };
+        const flow = pendingLogin;
+        pendingLogin = null;
+        flow.cancel();
+        loginInfo = { state: "error", authUrl: "", expiresAtMs: 0, message: "sign-in was cancelled" };
+        debugLog("rpc.loginCancel", "cancelled", { location });
+        emitLogin();
+        return { ok: true };
+      },
+      logout: async () => {
+        debugLog("rpc.logout", "called", { location, pending: Boolean(pendingLogin) });
+        if (pendingLogin) {
+          const flow = pendingLogin;
+          pendingLogin = null;
+          flow.cancel();
+        }
+        loginInfo = { ...IDLE_LOGIN };
+        emitLogin();
+        const outcome = await logoutAliyun({ consoleSite: config.consoleSite });
+        debugLog("logout", outcome.ok ? "ok" : "error", { location, message: outcome.message });
+        if (outcome.ok) {
+          await ensureFresh(true, true).catch(() => {});
+        }
+        return outcome;
+      },
     });
 
     try {
@@ -335,6 +458,11 @@ export default Plugin.define({
 
     return () => {
       disposed = true;
+      if (pendingLogin) {
+        const flow = pendingLogin;
+        pendingLogin = null;
+        flow.cancel();
+      }
       if (fallbackTimer) {
         clearInterval(fallbackTimer);
         fallbackTimer = null;

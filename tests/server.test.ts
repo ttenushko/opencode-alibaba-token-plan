@@ -82,7 +82,14 @@ async function withFetch<T>(mock: typeof fetch, fn: () => Promise<T>): Promise<T
 }
 
 interface Harness {
-  handlers: { status(input: unknown): Promise<any>; refresh(input: unknown): Promise<any>; activity(input: unknown): Promise<any> };
+  handlers: {
+    status(input: unknown): Promise<any>;
+    refresh(input: unknown): Promise<any>;
+    activity(input: unknown): Promise<any>;
+    login(input: unknown): Promise<any>;
+    loginCancel(input: unknown): Promise<any>;
+    logout(input: unknown): Promise<any>;
+  };
   events: { name: string; data: any }[];
   hook: ((event: any) => void) | null;
   cleanup: () => Promise<void>;
@@ -94,7 +101,7 @@ async function setup(options: Record<string, unknown> = {}): Promise<Harness> {
   let hook: ((event: any) => void) | null = null;
   const ctx = {
     location: { directory: join(workDir, "location") },
-    options: { monthlyCredits: 80_000, ...options },
+    options: { monthlyCredits: 80_000, quotaBackend: "bl", ...options },
     rpc: {
       register: async (_definition: unknown, implementation: Harness["handlers"]) => {
         handlers = implementation;
@@ -251,6 +258,75 @@ test("missing authentication fails closed: state no-auth and no discounts", asyn
       }
     }),
   );
+});
+
+test("login RPC starts a pending OAuth flow and can be cancelled", async () => {
+  const bailianDir = mkdtempSync(join(tmpdir(), "atp-bailian-empty-"));
+  const prevBailianDir = process.env.BAILIAN_CONFIG_DIR;
+  process.env.BAILIAN_CONFIG_DIR = bailianDir;
+  let h: Harness | null = null;
+  try {
+    h = await setup({ quotaBackend: "bl" });
+    const started = await h.handlers.login({ openBrowser: false });
+    assert.equal(started.state, "pending");
+    assert.match(started.authUrl, /^https:\/\/signin\.alibabacloud\.com\/oauth2\/v1\/auth\?/);
+    assert.match(started.authUrl, /client_id=4102369295402391842/);
+    assert.match(started.authUrl, /redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A\d+%2Foauth%2Fcallback/);
+    assert.ok(started.expiresAtMs > Date.now());
+    assert.ok(
+      h.events.some(
+        (e) => e.name === "login" && e.data.state === "pending" && e.data.authUrl === started.authUrl,
+      ),
+    );
+
+    const pendingAgain = await h.handlers.login({ openBrowser: false });
+    assert.equal(pendingAgain.state, "pending");
+    assert.equal(pendingAgain.authUrl, started.authUrl);
+
+    const cancelled = await h.handlers.loginCancel({});
+    assert.deepEqual(cancelled, { ok: true });
+    assert.ok(
+      h.events.some(
+        (e) => e.name === "login" && e.data.state === "error" && /cancelled/.test(e.data.message),
+      ),
+    );
+    assert.deepEqual(await h.handlers.loginCancel({}), { ok: false });
+  } finally {
+    if (h) await h.cleanup();
+    if (prevBailianDir === undefined) delete process.env.BAILIAN_CONFIG_DIR;
+    else process.env.BAILIAN_CONFIG_DIR = prevBailianDir;
+    rmSync(bailianDir, { recursive: true, force: true });
+  }
+});
+
+test("logout RPC clears auth state and refreshes quota to no-auth", async () => {
+  const bailianDir = mkdtempSync(join(tmpdir(), "atp-bailian-empty-"));
+  const prevBailianDir = process.env.BAILIAN_CONFIG_DIR;
+  process.env.BAILIAN_CONFIG_DIR = bailianDir;
+  try {
+    await withEnv("no-auth", async () => {
+      const h = await setup({ quotaBackend: "bl" });
+      try {
+        const result = await h.handlers.logout({});
+        assert.equal(result.ok, true);
+        assert.equal(result.message, "already signed out");
+        const s = await h.handlers.status({});
+        assert.equal(s.state, "no-auth");
+        assert.equal(s.discounts.length, 0);
+        assert.ok(
+          h.events.some(
+            (e) => e.name === "updated" && e.data.state === "no-auth" && e.data.message === "not authenticated",
+          ),
+        );
+      } finally {
+        await h.cleanup();
+      }
+    });
+  } finally {
+    if (prevBailianDir === undefined) delete process.env.BAILIAN_CONFIG_DIR;
+    else process.env.BAILIAN_CONFIG_DIR = prevBailianDir;
+    rmSync(bailianDir, { recursive: true, force: true });
+  }
 });
 
 test("a failing discount page keeps quota ok but marks discounts unavailable", async () => {

@@ -81,6 +81,37 @@ export const statusSchema = {
   additionalProperties: false,
 } as const;
 
+export const loginSchema = {
+  type: "object",
+  properties: {
+    state: { type: "string", enum: ["pending", "ok", "error"] },
+    authUrl: { type: "string" },
+    expiresAtMs: { type: "number" },
+    message: { type: "string" },
+  },
+  required: ["state", "authUrl", "expiresAtMs", "message"],
+  additionalProperties: false,
+} as const;
+
+const okSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+  },
+  required: ["ok"],
+  additionalProperties: false,
+} as const;
+
+export const logoutSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    message: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const;
+
 export const TokenPlanRpc = Rpc.define({
   id: "alibaba-token-plan",
   methods: {
@@ -94,17 +125,29 @@ export const TokenPlanRpc = Rpc.define({
     },
     activity: {
       input: { type: "object", additionalProperties: false },
-      output: {
+      output: okSchema,
+    },
+    login: {
+      input: {
         type: "object",
         properties: {
-          ok: { type: "boolean" },
+          openBrowser: { type: "boolean" },
         },
-        required: ["ok"],
         additionalProperties: false,
       },
+      output: loginSchema,
+    },
+    loginCancel: {
+      input: { type: "object", additionalProperties: false },
+      output: okSchema,
+    },
+    logout: {
+      input: { type: "object", additionalProperties: false },
+      output: logoutSchema,
     },
   },
   events: {
     updated: { schema: statusSchema },
+    login: { schema: loginSchema },
   },
 });

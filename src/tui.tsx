@@ -90,6 +90,8 @@ export default Plugin.define({
     const t = makeTranslate(resolveLocale((ctx as any)?.options?.locale));
     const [status, setStatus] = createSignal<TokenPlanStatus | null>(null);
     const [rpcError, setRpcError] = createSignal("");
+    const [loginState, setLoginState] = createSignal<"ok" | "pending" | "error">("ok");
+    const [loginMessage, setLoginMessage] = createSignal("");
     let disposed = false;
 
     let rpcClient: any = null;
@@ -117,12 +119,131 @@ export default Plugin.define({
     try {
       unsubscribe = rpcClient?.events?.on?.("updated", (event: any) => {
         if (!disposed && event?.data) {
-          setStatus(event.data as TokenPlanStatus);
+          const next = event.data as TokenPlanStatus;
+          setStatus(next);
           setRpcError("");
+          if (next.state === "ok") {
+            setLoginState("ok");
+            setLoginMessage("");
+          }
         }
       });
     } catch {
       unsubscribe = undefined;
+    }
+
+    let unsubscribeLogin: (() => void) | undefined;
+    try {
+      unsubscribeLogin = rpcClient?.events?.on?.("login", (event: any) => {
+        const next = event?.data ?? event;
+        if (disposed || !next || typeof next !== "object") return;
+        if (next.state === "pending" || next.state === "ok" || next.state === "error") {
+          setLoginState(next.state);
+          setLoginMessage(typeof next.message === "string" ? next.message : "");
+        }
+      });
+    } catch {
+      unsubscribeLogin = undefined;
+    }
+
+    const startLogin = async () => {
+      if (disposed || !rpcClient?.login) return;
+      try {
+        const result = await rpcClient.login({ openBrowser: true });
+        if (disposed) return;
+        if (result?.state === "pending") {
+          setLoginState("pending");
+          setLoginMessage("");
+          ctx.ui?.toast?.show?.({
+            title: t("app.title"),
+            message: t("tui.login_pending"),
+            variant: "info",
+          });
+        } else if (result?.state === "error") {
+          setLoginState("error");
+          setLoginMessage(String(result.message || ""));
+        } else {
+          setLoginState("ok");
+          setLoginMessage("");
+        }
+      } catch (error) {
+        if (disposed) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setLoginState("error");
+        setLoginMessage(message);
+      }
+    };
+
+    const startLogout = async () => {
+      if (disposed || !rpcClient?.logout) return;
+      try {
+        const confirmed = await ctx.ui?.dialog?.confirm?.({
+          title: t("tui.logout_command"),
+          message: t("tui.logout_confirm"),
+          label: { confirm: t("action.sign_out"), cancel: t("action.cancel") },
+        });
+        if (!confirmed || disposed) return;
+        const result = await rpcClient.logout({});
+        if (disposed) return;
+        if (result?.ok) {
+          setLoginState("ok");
+          setLoginMessage("");
+          ctx.ui?.toast?.show?.({
+            title: t("app.title"),
+            message: t("tui.signed_out"),
+            variant: "info",
+          });
+        } else {
+          const message = String(result?.message || "unknown error");
+          ctx.ui?.toast?.show?.({
+            title: t("app.title"),
+            message: t("tui.logout_failed", { message }),
+            variant: "error",
+          });
+        }
+      } catch (error) {
+        if (disposed) return;
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.ui?.toast?.show?.({
+          title: t("app.title"),
+          message: t("tui.logout_failed", { message }),
+          variant: "error",
+        });
+      }
+    };
+
+    const baseCommands = [
+      {
+        id: "alibaba-token-plan-login",
+        title: t("tui.login_command"),
+        palette: true as const,
+        run: () => {
+          void startLogin();
+        },
+      },
+      {
+        id: "alibaba-token-plan-logout",
+        title: t("tui.logout_command"),
+        palette: true as const,
+        run: () => {
+          void startLogout();
+        },
+      },
+    ];
+    try {
+      ctx.keymap?.layer?.(() => ({
+        commands: [
+          { ...baseCommands[0]!, slash: { name: "token-plan-login" } },
+          { ...baseCommands[1]!, slash: { name: "token-plan-logout" } },
+        ],
+      }));
+    } catch {
+      // Fall back to palette-only commands if the TUI rejects the slash form.
+      try {
+        ctx.keymap?.layer?.(() => ({ commands: baseCommands }));
+      } catch {
+        // command registration is best-effort (older TUI builds)
+      }
     }
 
     // Presence signalling (original-like activity gate): the server queries
@@ -230,7 +351,12 @@ export default Plugin.define({
         return (
           <box flexDirection="column">
             <text fg={ORANGE}>{`${t("app.title")}: ${t("state.not_signed_in")}`}</text>
-            <text fg={subtle}>{t("state.login_hint")}</text>
+            <text fg={subtle}>
+              {loginState() === "pending" ? t("tui.login_pending") : t("tui.login_hint")}
+            </text>
+            {loginState() === "error" && loginMessage() ? (
+              <text fg={ORANGE}>{truncate(t("tui.login_failed", { message: loginMessage() }), 110)}</text>
+            ) : null}
             {renderDiscounts(s, now, subtle)}
           </box>
         );
@@ -313,6 +439,11 @@ export default Plugin.define({
       }
       try {
         unsubscribe?.();
+      } catch {
+        // ignore cleanup errors
+      }
+      try {
+        unsubscribeLogin?.();
       } catch {
         // ignore cleanup errors
       }

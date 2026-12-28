@@ -11,6 +11,8 @@ import {
   manualNumber,
   planKey,
   truncate,
+  unwrapLogin,
+  unwrapLogout,
   unwrapStatus,
   type I18nLike,
   type TokenPlanStatus,
@@ -128,6 +130,37 @@ test("unwrapStatus handles direct statuses, RPC envelopes and garbage", () => {
   assert.equal(unwrapStatus(null), null);
   assert.equal(unwrapStatus("nope"), null);
   assert.equal(unwrapStatus({ output: {} }), null);
+});
+
+test("unwrapLogin handles direct payloads, RPC envelopes and garbage", () => {
+  const login = {
+    state: "pending" as const,
+    authUrl: "https://signin.example/auth",
+    expiresAtMs: 1_800_000_000_000,
+    message: "",
+  };
+  assert.deepEqual(unwrapLogin(login), login);
+  assert.deepEqual(unwrapLogin({ output: login }), login);
+  assert.deepEqual(unwrapLogin({ ...login, state: "ok", authUrl: "", expiresAtMs: 0 }), {
+    ...login,
+    state: "ok",
+    authUrl: "",
+    expiresAtMs: 0,
+  });
+  assert.equal(unwrapLogin(null), null);
+  assert.equal(unwrapLogin({ output: {} }), null);
+  assert.equal(unwrapLogin({ ...login, state: "bogus" }), null);
+  assert.equal(unwrapLogin({ ...login, authUrl: 42 }), null);
+  assert.equal(unwrapLogin({ ...login, expiresAtMs: "soon" }), null);
+});
+
+test("unwrapLogout handles direct payloads, RPC envelopes and garbage", () => {
+  assert.deepEqual(unwrapLogout({ ok: true, message: "" }), { ok: true, message: "" });
+  assert.deepEqual(unwrapLogout({ output: { ok: false, message: "nope" } }), { ok: false, message: "nope" });
+  assert.equal(unwrapLogout(null), null);
+  assert.equal(unwrapLogout({ output: {} }), null);
+  assert.equal(unwrapLogout({ ok: "yes", message: "" }), null);
+  assert.equal(unwrapLogout({ ok: true }), null);
 });
 
 test("isNewerStatus rejects stale and initial loading snapshots", () => {
