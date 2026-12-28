@@ -262,6 +262,24 @@ export default plugin.defineWindow((ctx) => {
       size: "small",
       onPress: view.Handler(() => refresh()),
     });
+    const loginPendingControls = () =>
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.button({
+          text: tr("action.open_browser"),
+          size: "small",
+          onPress: view.Handler(() => openExternal(login.authUrl)),
+        }),
+        ui.button({
+          text: linkCopied ? tr("action.link_copied") : tr("action.copy_link"),
+          size: "small",
+          onPress: view.Handler(() => copyLink(login.authUrl)),
+        }),
+        ui.button({
+          text: tr("action.cancel"),
+          size: "small",
+          onPress: view.Handler(() => cancelLogin()),
+        }),
+      ]);
 
     if (s.state !== "ok") {
       const loading = s.message === "loading...";
@@ -284,30 +302,16 @@ export default plugin.defineWindow((ctx) => {
           children.push(
             ui.text(tr("login.pending"), { size: 12, weight: "semibold", color: "text-strong" }),
             ui.text(tr("login.pending_hint"), { size: 11, color: subtle }),
-            ui.row({ w: "full", gap: 6, align: "center" }, [
-              ui.button({
-                text: tr("action.open_browser"),
-                size: "small",
-                onPress: view.Handler(() => openExternal(login.authUrl)),
-              }),
-              ui.button({
-                text: linkCopied ? tr("action.link_copied") : tr("action.copy_link"),
-                size: "small",
-                onPress: view.Handler(() => copyLink(login.authUrl)),
-              }),
-              ui.button({
-                text: tr("action.cancel"),
-                size: "small",
-                onPress: view.Handler(() => cancelLogin()),
-              }),
-            ]),
+            loginPendingControls(),
           );
         } else {
           children.push(
             ui.row({ w: "full", gap: 6, align: "center" }, [
               ui.button({
                 text: loginBusy ? tr("action.signing_in") : tr("action.sign_in"),
+                variant: "primary",
                 size: "small",
+                loading: loginBusy,
                 onPress: view.Handler(() => startLogin()),
               }),
             ]),
@@ -440,7 +444,27 @@ export default plugin.defineWindow((ctx) => {
       discountChildren,
     );
 
-    return ui.col({ w: "full", gap: 10, px: 12, py: 10 }, [headerCard, quotaCard, discountCard]);
+    const cards: any[] = [headerCard];
+    if (login.state === "pending" && login.authUrl) {
+      cards.push(
+        ui.col({ w: "full", gap: 6, px: 14, py: 10, fill: "surface-1", border: "border-weak", borderWidth: 1 }, [
+          ui.text(tr("login.pending"), { size: 12, weight: "semibold", color: "text-strong" }),
+          ui.text(tr("login.pending_hint"), { size: 11, color: subtle }),
+          loginPendingControls(),
+        ]),
+      );
+    } else if (login.state === "error" && login.message) {
+      cards.push(
+        ui.col({ w: "full", gap: 4, px: 14, py: 10, fill: "surface-1", border: "border-weak", borderWidth: 1 }, [
+          ui.text(tr("login.failed", { message: truncate(login.message, 160) }), {
+            size: 11,
+            color: "status-warning",
+          }),
+        ]),
+      );
+    }
+    cards.push(quotaCard, discountCard);
+    return ui.col({ w: "full", gap: 10, px: 12, py: 10 }, cards);
   };
 
   const renderTitlebar = (t: number) => {
