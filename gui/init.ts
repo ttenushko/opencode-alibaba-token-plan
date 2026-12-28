@@ -291,7 +291,8 @@ export default plugin.defineWindow((ctx) => {
             ui.text(planName, { size: 18, weight: "semibold", color: "text-strong" }),
             hourglass,
           ]),
-          refreshButton,
+          // No quota to refresh without a login; only show the sign-in action.
+          noAuth ? null : refreshButton,
         ]),
       ];
       if (noAuth) {
