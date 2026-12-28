@@ -14,7 +14,7 @@ const TOKEN_PLAN_USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usa
 const REQUEST_TIMEOUT_SECONDS = 20;
 
 /** Mirrors the `bl` product identity so console tracking headers stay consistent. */
-const CORE_IDENTITY: Identity = {
+export const CORE_IDENTITY: Identity = {
   binName: "bl",
   version: CORE_VERSION,
   npmPackage: "bailian-cli",

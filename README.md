@@ -5,6 +5,7 @@ An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Stu
 ## Features
 
 - **Quota usage**: used/total Credits, percentage, a progress bar, and the quota reset time in your local timezone.
+- **Built-in Alibaba Cloud sign-in**: no Bailian CLI or `npx` required. When not signed in, the Desktop panel shows a **Sign in** button (and command palette command `Alibaba Token Plan: Sign in`); the TUI exposes the same action via the command palette (`Alibaba Token Plan: Sign in`) or slash `/token-plan-login`. The server runs the OAuth PKCE flow in-process (random loopback callback port, browser authorization, token/STS/Console-token exchange) and saves the session in the standard `~/.bailian` format, so it can be shared with `bl` if you also use it.
 - **Discount windows**: parses the official Token Plan page for `Limited-time ... discount` blocks (`night`, `off-peak`, and generic daily windows), groups models by promotion, and shows:
   - a green `✓` before an active promotion and a red `✗` before an inactive one; in the panel the first line is `✓ ночной` + `60%`, the second line is the local boundary time (`до 03:00` / `с 17:00`, English `until` / `from`), and the models are listed below (always visible);
   - if the boundary is more than 24 h away, a short weekday is added (`до пн 09:00`); the compact titlebar keeps the inline form `✓ ночной (до 03:00)`;
@@ -17,19 +18,13 @@ An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Stu
 - **Activity fallback**: TUI keypress/paste/focus still sends `activity`; it triggers a refresh only when cached quota is missing or older than `activityRefreshSeconds` (default 300 s). Discounts are loaded only after a successful quota read; if the session is missing or not signed in, the quota shows an error and discounts show `quota unavailable`.
 - **Compact home footer**: on the OpenCode home screen the plugin also renders a one-line summary (`● 9.12% | night ON 2h14m`).
 - **OpenCode Desktop GUI**: adds a **Token Plan** tab in the session's right side panel (open it from the `+` menu next to the Context tab), a compact card in the app sidebar footer when that sidebar is visible, and the titlebar badge. The panel follows the OpenCode theme via semantic color tokens and is localized (`gui/locales/en.json`, `gui/locales/ru.json`; follows the OpenCode interface language). It shows the plan name (derived from `monthlyCredits`), an Active badge, remaining days, reset time, used/total Credits with a progress bar, updated time, and compact discount rows (boundary time on the second line, models always visible) with a manual Refresh button. Start Time and Auto-Renewal are intentionally not shown because the quota payload does not expose them. It uses the Desktop GUI plugin API (contract `1.22`, `server-rpc` capability) and asks Desktop for permission before running.
-- **No Python, no bash, no CLI at runtime**: everything is TypeScript/TSX and runs inside OpenCode. Quota is read in-process through [`bailian-cli-core`](https://www.npmjs.com/package/bailian-cli-core) (the same console API that `bl usage token-plan` uses) with the existing `~/.bailian` config/OAuth session; the `bl` executable is only an optional fallback. You still need a one-time Alibaba Cloud login (see Requirements).
+- **No Python, no bash, no CLI**: everything is TypeScript/TSX and runs inside OpenCode. Sign-in and quota reads happen in-process through [`bailian-cli-core`](https://www.npmjs.com/package/bailian-cli-core) (the same OAuth app/console API that `bl` uses) using `~/.bailian`; the `bl` executable is only an optional fallback. Access tokens and STS credentials are short-lived and refreshed automatically by `bailian-cli-core`; a new browser sign-in is only needed if the refresh token expires or is revoked.
 
 ## Requirements
 
 - OpenCode v2 (tested with the OpenCode 2.6.7 plugin/runtime API).
 - Node.js 22+ for local development/tests.
-- A one-time Alibaba Cloud login stored in `~/.bailian/config.json` (the plugin dependencies already include `bailian-cli-core`, which renews the session). If you are not signed in yet, run the OAuth login once — no global install of `bailian-cli` is required:
-
-  ```sh
-  npx bailian-cli auth login --oauth --console-site international
-  ```
-
-  If you already use `bl` (for example `bl auth login --oauth --console-site international` or `bl auth login --console`), the plugin reuses that session as-is. To force the legacy `bl` executable path, set `quotaBackend: "bl"` (or `ALIBABA_TOKEN_PLAN_QUOTA_BACKEND=bl`) and make sure `bl --version` works in OpenCode's environment.
+- A browser for the built-in sign-in (the OAuth callback listens on `127.0.0.1` on a random port). No Bailian CLI installation is needed: the plugin dependencies include `bailian-cli-core`, which handles OAuth, token renewal, and quota reads. If you already have a session in `~/.bailian/config.json` (from `bl auth login --oauth --console-site international` or `bl auth login --console`), the plugin reuses it as-is and you do not need to sign in again. To force the legacy `bl` executable path for quota reads, set `quotaBackend: "bl"` (or `ALIBABA_TOKEN_PLAN_QUOTA_BACKEND=bl`) and make sure `bl --version` works in OpenCode's environment.
 
 ## Installation
 
@@ -86,9 +81,10 @@ Options can be set in the `options` object of the plugin entry or via environmen
 
 ## How it works
 
-- **Server part** (`src/index.ts`, `@opencode/plugin`): registers the `alibaba-token-plan` RPC contract (`status`, `refresh`, `activity`), resolves quota through `src/core/fetch-quota.ts` (by default calling the console API `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage` in-process via `bailian-cli-core` using `~/.bailian/config.json`; optional fallback spawns `bl usage token-plan --console-site <site> --output json`), and registers `session.hook("http.response")`. Every model response resets a trailing debounce timer (default 30 s); when it fires, quota is refreshed. Discounts are fetched at most once per `discountRefreshHours` and only after a successful quota read. A refresh sets `refreshing: true` while keeping previous values; on activity, quota is refreshed only if missing or older than `activityRefreshSeconds`. If the hook cannot be registered, a 5 s activity-gated fallback ticker is used. It emits an `updated` RPC event when a refresh starts and finishes.
-- **TUI part** (`src/tui.tsx`, `@opencode/plugin/tui`): sends the `activity` RPC on setup and on keypress/paste/focus (throttled to 15 s), reads `status` once on setup, then updates only from the RPC `updated` event; there are no polling or ticking timers. Its strings are localized to English/Russian via `src/core/i18n.ts` (option `locale` or `ALIBABA_TOKEN_PLAN_LOCALE` / `LANG`).
-- **Desktop GUI** (`gui/init.ts`): refreshes once on mount and by the `Alibaba Token Plan: Refresh` command, then updates only from the RPC `updated` event (ignoring stale/initial snapshots from other locations). There is no periodic status polling and no ticking UI timer; the GUI does not call `bl` itself.
+- **Server part** (`src/index.ts`, `@opencode/plugin`): registers the `alibaba-token-plan` RPC contract (`status`, `refresh`, `activity`, `login`, `loginCancel`), resolves quota through `src/core/fetch-quota.ts` (by default calling the console API `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage` in-process via `bailian-cli-core` using `~/.bailian/config.json`; optional fallback spawns `bl usage token-plan --console-site <site> --output json`), and registers `session.hook("http.response")`.
+- **Sign-in flow** (`src/core/login.ts`): binds a temporary loopback HTTP server on `127.0.0.1:<random>/oauth/callback`, builds the Alibaba Cloud OAuth URL with PKCE (`state` + `S256` code challenge), exchanges the authorization code for OAuth tokens and STS credentials, mints/validates the Console token, and saves the session via `bailian-cli-core`'s `makeAuthStore(...).loginAliyun(...)`. The pending flow is exposed through the `login` RPC/event (`authUrl`, `expiresAtMs`, `state`), can be cancelled with `loginCancel`, times out after 15 minutes, and triggers a quota refresh when it succeeds. Callback responses use `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and a restrictive CSP; tokens are never written to the debug log. Every model response resets a trailing debounce timer (default 30 s); when it fires, quota is refreshed. Discounts are fetched at most once per `discountRefreshHours` and only after a successful quota read. A refresh sets `refreshing: true` while keeping previous values; on activity, quota is refreshed only if missing or older than `activityRefreshSeconds`. If the hook cannot be registered, a 5 s activity-gated fallback ticker is used. It emits an `updated` RPC event when a refresh starts and finishes.
+- **TUI part** (`src/tui.tsx`, `@opencode/plugin/tui`): sends the `activity` RPC on setup and on keypress/paste/focus (throttled to 15 s), reads `status` once on setup, then updates only from the RPC events (`updated`, `login`); there are no polling or ticking timers. Registers the `Alibaba Token Plan: Sign in` command in the command palette and `/token-plan-login` slash command; when not signed in it shows a localized hint and any sign-in error. Its strings are localized to English/Russian via `src/core/i18n.ts` (option `locale` or `ALIBABA_TOKEN_PLAN_LOCALE` / `LANG`).
+- **Desktop GUI** (`gui/init.ts`): refreshes once on mount and by the `Alibaba Token Plan: Refresh` command, then updates only from the RPC events (`updated`, `login`) (ignoring stale/initial snapshots from other locations). When not signed in, the panel shows **Sign in**, then **Open browser / Copy link / Cancel** while waiting for authorization (the panel does not show countdowns). There is no periodic status polling and no ticking UI timer; the GUI does not call `bl` itself.
 - **Discount parser** (`src/core/discounts.ts`): converts the help-page HTML to plain text, parses `night`, `off-peak`, and generic `Between HH:MM and HH:MM (UTC±N), <models> enjoy N% off` blocks, and validates model lists, offsets, and peak ranges. Unknown or malformed blocks invalidate the whole list.
 - **Schedules** (`src/core/schedule.ts`): evaluates active windows in the rule's UTC offset, applies Chinese public holiday rules from `chinese-days`, and finds the next transition by scanning future local midnights and window boundaries.
 
@@ -107,6 +103,7 @@ The plugin implements this as:
 
 - The simplified `bl usage token-plan` JSON exposes only the used fraction and reset time, so the plugin uses `monthlyCredits` as the denominator (default 80,000 Credits, Standard). The raw console response also contains `per1MonthTotalCredits` / `per1MonthUsedCredits`; the in-process backend currently keeps the configured `monthlyCredits` so totals remain predictable.
 - `bailian-cli-core` is an internal package of Bailian CLI, not a stable public SDK: it is pinned to an exact version (`2.28.0`) and may need updating if Alibaba changes the console API or OAuth config format. If a future pinned version cannot load or parse the session, `quotaBackend: "auto"` falls back to a newer `bl` executable if present.
+- Built-in sign-in uses the same public OAuth `client_id` and internal scope (`openid /internal/bailian/cli`) as Bailian CLI. Alibaba could change or restrict that OAuth app/scope; in that case sign in with an updated Bailian CLI (`npx bailian-cli auth login ...`) and the plugin will reuse the resulting `~/.bailian` session. The browser must be able to reach the loopback callback URL (`http://127.0.0.1:<port>/oauth/callback`); if not (e.g. remote/containerized OpenCode with a browser elsewhere), use the CLI login instead. Access tokens/STS expire quickly and are refreshed automatically; the refresh token is long-lived but can be revoked, in which case the panel shows **Sign in** again.
 - Discount parsing is intentionally fail-closed and depends on the English help-page wording. If Alibaba changes the text, the plugin shows `discounts: unavailable` until the parser is updated.
 - Only public holidays and weekends are considered; special one-off Alibaba promotions outside the parsed patterns are not shown.
 - Prices per model and free-quota annotations from the console are not shown yet.
@@ -134,24 +131,26 @@ gui/
   locales/ru.json   Russian Desktop catalog
   tsconfig.json     GUI-specific typecheck config
 src/
-  index.ts          server plugin (RPC, quota refresh, hook/debounce, timers, caching)
-  tui.tsx           TUI plugin (sidebar + compact footer)
+  index.ts          server plugin (RPC, quota refresh, login manager, hook/debounce, timers, caching)
+  tui.tsx           TUI plugin (sidebar + compact footer + sign-in command)
   rpc.ts            typed RPC contract and JSON schemas
   core/
     quota.ts        quota result types, response mapping, initial status
     bailian-core.ts primary backend: in-process bailian-cli-core console call
     bl.ts           fallback backend: bl executable bridge
     fetch-quota.ts  backend selection (auto/core/bl) and fallback policy
+    login.ts        in-process Alibaba Cloud OAuth PKCE login (callback server + session save)
     discounts.ts    help-page HTML parser (fail-closed)
     schedule.ts     schedule evaluation + Chinese holidays + next transition
-    i18n.ts         TUI en/ru dictionary and locale detection
+    i18n.ts         TUI/server en/ru dictionary and locale detection
     types.ts        shared types
 tests/
   discounts.test.ts    parser tests
   schedule.test.ts     timezone/holiday/transition tests
-  gui-format.test.ts   percent/date/boundary/unwrap/staleness/plan/health helpers
+  gui-format.test.ts   percent/date/boundary/unwrap/staleness/plan/health/login helpers
   quota-source.test.ts quota mapping + auto/core/bl backend selection
-  server.test.ts       plugin integration: fake bl + mocked page, RPC refresh/status/activity,
+  login.test.ts        OAuth profile defaults, callback server, code exchange, cancel/timeout/errors
+  server.test.ts       plugin integration: fake bl + mocked page, RPC refresh/status/activity/login,
                        keep-previous-values while refreshing, hook trailing debounce, fail-closed cases
 ```
 

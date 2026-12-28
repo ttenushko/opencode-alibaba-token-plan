@@ -7,10 +7,13 @@ import {
   fmtPct,
   fmtTime,
   health,
+  IDLE_LOGIN,
   isNewerStatus,
   planKey,
   truncate,
+  unwrapLogin,
   unwrapStatus,
+  type LoginInfo,
   type TokenPlanStatus,
 } from "./format.ts";
 
@@ -21,6 +24,7 @@ export default plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server");
   const App = ctx.GetService("App");
   const I18n = ctx.GetService("I18n");
+  const System = ctx.GetService("System");
   const changed = ctx.CreateSignal();
 
   let status: TokenPlanStatus | null = null;
@@ -28,6 +32,10 @@ export default plugin.defineWindow((ctx) => {
   let inflight = false;
   let busy = false;
   let lastForceAtMs = 0;
+  let login: LoginInfo = { ...IDLE_LOGIN };
+  let loginBusy = false;
+  let loginInflight = false;
+  let linkCopied = false;
 
   const tr = (key: string, args?: Record<string, unknown>): string => I18n.T(key, args);
 
@@ -42,6 +50,12 @@ export default plugin.defineWindow((ctx) => {
         event,
         rpcError,
         busy,
+        login: {
+          state: login.state,
+          message: login.message,
+          hasUrl: Boolean(login.authUrl),
+          busy: loginBusy,
+        },
         status: status
           ? {
               state: status.state,
@@ -97,6 +111,10 @@ export default plugin.defineWindow((ctx) => {
           } else if (isNewerStatus(next, status)) {
             status = next;
             rpcError = "";
+            if (next.state === "ok") {
+              login = { ...IDLE_LOGIN };
+              linkCopied = false;
+            }
           }
         } else {
           rpcError = tr("state.unexpected_rpc", { value: truncate(JSON.stringify(response.json ?? null), 80) });
@@ -117,6 +135,77 @@ export default plugin.defineWindow((ctx) => {
 
   const refresh = () => {
     task.spawn(() => fetchStatus(true));
+  };
+
+  const openExternal = (url: string) => {
+    try {
+      System.OpenExternal(url);
+    } catch {
+      // opening the browser is best-effort; Copy link remains available
+    }
+  };
+
+  const copyLink = (url: string) => {
+    try {
+      System.CopyText(url);
+      linkCopied = true;
+      changed.Fire();
+    } catch {
+      // clipboard failures must not break the panel
+    }
+  };
+
+  const startLogin = () => {
+    if (loginInflight) return;
+    task.spawn(async () => {
+      if (!Server.IsLive()) {
+        rpcError = tr("state.server_not_live");
+        writeDebug("login: server not live");
+        changed.Fire();
+        return;
+      }
+      loginInflight = true;
+      loginBusy = true;
+      linkCopied = false;
+      changed.Fire();
+      try {
+        const response = await Server.RpcAsync<LoginInfo>(RPC_ID, "login", { openBrowser: false }, {});
+        if (response.ok) {
+          const next = unwrapLogin(response.json);
+          if (next) {
+            login = next;
+            rpcError = "";
+            if (next.state === "pending" && next.authUrl) openExternal(next.authUrl);
+          } else {
+            rpcError = tr("state.unexpected_rpc", { value: truncate(JSON.stringify(response.json ?? null), 80) });
+          }
+        } else {
+          rpcError = response.error ?? `HTTP ${response.status}`;
+        }
+      } catch (err) {
+        rpcError = err instanceof Error ? err.message : String(err);
+      } finally {
+        loginInflight = false;
+        loginBusy = false;
+        writeDebug("login");
+        changed.Fire();
+      }
+    });
+  };
+
+  const cancelLogin = () => {
+    task.spawn(async () => {
+      try {
+        const response = await Server.RpcAsync<{ ok: boolean }>(RPC_ID, "loginCancel", {}, {});
+        if (response.ok) {
+          login = { state: "error", authUrl: "", expiresAtMs: 0, message: "sign-in was cancelled" };
+          linkCopied = false;
+          changed.Fire();
+        }
+      } catch {
+        // the login event from the server will report the outcome
+      }
+    });
   };
 
   const promoLabel = (promo: string): string => {
@@ -174,29 +263,81 @@ export default plugin.defineWindow((ctx) => {
       onPress: view.Handler(() => refresh()),
     });
 
-    if (s.state === "no-auth" || s.state !== "ok") {
+    if (s.state !== "ok") {
       const loading = s.message === "loading...";
-      return ui.col({ w: "full", gap: 10, px: 12, py: 10 }, [
-        ui.col({ w: "full", gap: 8, px: 14, py: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 }, [
-          ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
-            ui.row({ gap: 8, align: "center" }, [
-              ui.text(planName, { size: 18, weight: "semibold", color: "text-strong" }),
-              hourglass,
-            ]),
-            refreshButton,
+      const noAuth = s.state === "no-auth";
+      const loginPending = login.state === "pending" && Boolean(login.authUrl);
+      const children: any[] = [
+        ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
+          ui.row({ gap: 8, align: "center" }, [
+            ui.text(planName, { size: 18, weight: "semibold", color: "text-strong" }),
+            hourglass,
           ]),
-          s.state === "no-auth"
-            ? ui.text(tr("state.not_signed_in"), { size: 13, weight: "semibold", color: "status-warning" })
-            : ui.text(loading ? tr("state.loading") : tr("state.unavailable"), {
-                size: 13,
-                weight: "semibold",
-                color: loading ? subtle : "status-warning",
-              }),
-          ui.text(
-            s.state === "no-auth" ? tr("state.login_hint") : truncate(rpcError || s.message || tr("state.no_details"), 160),
-            { size: 11, color: subtle },
-          ),
+          refreshButton,
         ]),
+      ];
+      if (noAuth) {
+        children.push(
+          ui.text(tr("state.not_signed_in"), { size: 13, weight: "semibold", color: "status-warning" }),
+        );
+        if (loginPending) {
+          children.push(
+            ui.text(tr("login.pending"), { size: 12, weight: "semibold", color: "text-strong" }),
+            ui.text(tr("login.pending_hint"), { size: 11, color: subtle }),
+            ui.row({ w: "full", gap: 6, align: "center" }, [
+              ui.button({
+                text: tr("action.open_browser"),
+                size: "small",
+                onPress: view.Handler(() => openExternal(login.authUrl)),
+              }),
+              ui.button({
+                text: linkCopied ? tr("action.link_copied") : tr("action.copy_link"),
+                size: "small",
+                onPress: view.Handler(() => copyLink(login.authUrl)),
+              }),
+              ui.button({
+                text: tr("action.cancel"),
+                size: "small",
+                onPress: view.Handler(() => cancelLogin()),
+              }),
+            ]),
+          );
+        } else {
+          children.push(
+            ui.row({ w: "full", gap: 6, align: "center" }, [
+              ui.button({
+                text: loginBusy ? tr("action.signing_in") : tr("action.sign_in"),
+                size: "small",
+                onPress: view.Handler(() => startLogin()),
+              }),
+            ]),
+          );
+          if (login.state === "error" && login.message) {
+            children.push(
+              ui.text(tr("login.failed", { message: truncate(login.message, 140) }), {
+                size: 11,
+                color: "status-warning",
+              }),
+            );
+          } else {
+            children.push(ui.text(tr("state.login_hint"), { size: 11, color: subtle }));
+          }
+        }
+      } else {
+        children.push(
+          ui.text(loading ? tr("state.loading") : tr("state.unavailable"), {
+            size: 13,
+            weight: "semibold",
+            color: loading ? subtle : "status-warning",
+          }),
+          ui.text(truncate(rpcError || s.message || tr("state.no_details"), 160), { size: 11, color: subtle }),
+        );
+      }
+      return ui.col({ w: "full", gap: 10, px: 12, py: 10 }, [
+        ui.col(
+          { w: "full", gap: 8, px: 14, py: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 },
+          children,
+        ),
       ]);
     }
 
@@ -351,6 +492,21 @@ export default plugin.defineWindow((ctx) => {
   try {
     Server.OnEvent<any>("rpc.", { allServers: true }).Connect((event) => {
       const type = String(event?.type ?? "");
+      if (type.endsWith("alibaba-token-plan.login")) {
+        const next = unwrapLogin(event?.data);
+        if (!next) return;
+        const accept =
+          next.state === "ok" ||
+          (next.state === "pending" && Boolean(next.authUrl) && (loginBusy || login.state === "pending")) ||
+          (next.state === "error" && (loginBusy || login.state === "pending"));
+        writeDebug(`event:${type}:${next.state}:${accept ? "accepted" : "ignored"}`);
+        if (accept) {
+          login = next;
+          if (next.state !== "pending") linkCopied = false;
+          changed.Fire();
+        }
+        return;
+      }
       if (!type.endsWith("alibaba-token-plan.updated")) return;
       const next = unwrapStatus(event?.data);
       const accepted = !!next && isNewerStatus(next, status);
@@ -358,6 +514,10 @@ export default plugin.defineWindow((ctx) => {
       if (next && accepted) {
         status = next;
         rpcError = "";
+        if (next.state === "ok") {
+          login = { ...IDLE_LOGIN };
+          linkCopied = false;
+        }
         changed.Fire();
       }
     });
@@ -416,6 +576,12 @@ export default plugin.defineWindow((ctx) => {
     id: "refresh",
     title: "Alibaba Token Plan: Refresh",
     run: () => refresh(),
+  });
+
+  ctx.AddCommand({
+    id: "sign-in",
+    title: "Alibaba Token Plan: Sign in",
+    run: () => startLogin(),
   });
 
   // No polling and no ticking timers: the UI changes only when a refresh starts

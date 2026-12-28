@@ -23,6 +23,15 @@ export interface TokenPlanStatus {
   promos: PromoState[];
 }
 
+export interface LoginInfo {
+  state: "pending" | "ok" | "error";
+  authUrl: string;
+  expiresAtMs: number;
+  message: string;
+}
+
+export const IDLE_LOGIN: LoginInfo = { state: "ok", authUrl: "", expiresAtMs: 0, message: "" };
+
 export interface I18nLike {
   Number(value: number, format?: { maxFraction?: number; style?: "decimal" | "percent" | "currency" }): string;
   Date(ms: number, style: "time" | "monthDayTime"): string;
@@ -103,6 +112,24 @@ export function unwrapStatus(json: unknown): TokenPlanStatus | null {
   const candidate =
     "output" in json && json.output && typeof json.output === "object" ? (json as { output: unknown }).output : json;
   return candidate && typeof candidate === "object" && "state" in candidate ? (candidate as TokenPlanStatus) : null;
+}
+
+/** Unwrap a login RPC/event payload (`{ output: <login> }` or direct). */
+export function unwrapLogin(json: unknown): LoginInfo | null {
+  if (!json || typeof json !== "object") return null;
+  const candidate =
+    "output" in json && json.output && typeof json.output === "object" ? (json as { output: unknown }).output : json;
+  if (!candidate || typeof candidate !== "object") return null;
+  const value = candidate as Record<string, unknown>;
+  if (value.state !== "pending" && value.state !== "ok" && value.state !== "error") return null;
+  if (typeof value.authUrl !== "string" || typeof value.message !== "string") return null;
+  if (typeof value.expiresAtMs !== "number") return null;
+  return {
+    state: value.state,
+    authUrl: value.authUrl,
+    expiresAtMs: value.expiresAtMs,
+    message: value.message,
+  };
 }
 
 /** Guard against stale RPC/event snapshots from another plugin instance/location. */

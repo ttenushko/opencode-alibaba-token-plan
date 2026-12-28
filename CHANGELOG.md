@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Built-in Alibaba Cloud OAuth sign-in without Bailian CLI: the server runs the OAuth PKCE flow in-process (loopback callback server, token/STS/Console-token exchange, `~/.bailian` session save), exposed as `login`/`loginCancel` RPC + `login` event. Desktop GUI shows Sign in / Open browser / Copy link / Cancel when not signed in and adds the `Alibaba Token Plan: Sign in` command; TUI adds the `Alibaba Token Plan: Sign in` palette command and `/token-plan-login` slash command. Added login flow and helper tests.
 - Quota can now be read in-process through `bailian-cli-core` (`zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`) using the existing `~/.bailian` OAuth/config session, without spawning `bl`; `quotaBackend` (`auto` / `core` / `bl`) selects the backend, with `bl` kept as an optional fallback. Added quota-source unit tests and shared quota mapping helpers.
 - Added server plugin integration tests (fake `bl`, mocked help page): refresh/status/activity, preserved values while refreshing, 30 s trailing-debounce reset, no-auth and page-failure fail-closed behavior.
 - Extracted Desktop GUI pure helpers into `gui/format.ts` and added unit tests (two-decimal percentages, locale separators, boundary weekday logic, RPC envelope unwrap, stale-event guard, plan tiers, health thresholds).
