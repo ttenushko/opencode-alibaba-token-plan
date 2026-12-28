@@ -1,7 +1,7 @@
 {
   "name": "opencode-alibaba-token-plan",
-  "version": "0.2.0",
-  "description": "OpenCode plugin: Alibaba Cloud Model Studio Token Plan quota, renewal and discount windows with Chinese holidays",
+  "version": "0.3.0",
+  "description": "OpenCode plugin: Alibaba Cloud Model Studio Token Plan quota, discount windows, and built-in OAuth sign-in/out",
   "type": "module",
   "license": "MIT",
   "keywords": [

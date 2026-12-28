@@ -1,6 +1,6 @@
 # opencode-alibaba-token-plan
 
-An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Studio Token Plan (Personal Edition)**. It shows your monthly quota usage and the live discount windows for the models in the OpenCode TUI sidebar — without Python or bash scripts.
+An [OpenCode v2](https://opencode.ai/docs/) plugin for **Alibaba Cloud Model Studio Token Plan (Personal Edition)**. It shows your monthly quota usage and the live discount windows for the models in the OpenCode Desktop GUI, TUI sidebar, and home footer — with built-in Alibaba Cloud sign-in/sign-out and no Python, bash, or Bailian CLI required.
 
 ## Features
 
