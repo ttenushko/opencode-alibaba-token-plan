@@ -94,7 +94,7 @@ async function setup(options: Record<string, unknown> = {}): Promise<Harness> {
   let hook: ((event: any) => void) | null = null;
   const ctx = {
     location: { directory: join(workDir, "location") },
-    options: { monthlyCredits: 80_000, ...options },
+    options: { monthlyCredits: 80_000, quotaBackend: "bl", ...options },
     rpc: {
       register: async (_definition: unknown, implementation: Harness["handlers"]) => {
         handlers = implementation;

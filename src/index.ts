@@ -2,8 +2,9 @@ import { appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
-import { fetchQuota, initialStatus } from "./core/bl.ts";
+import { fetchQuota, normalizeQuotaBackend, type QuotaBackend } from "./core/fetch-quota.ts";
 import { parseDiscounts } from "./core/discounts.ts";
+import { initialStatus } from "./core/quota.ts";
 import { groupDiscounts } from "./core/schedule.ts";
 import type { DiscountPromo, TokenPlanStatus } from "./core/types.ts";
 import { TokenPlanRpc } from "./rpc.ts";
@@ -31,6 +32,7 @@ function debugLog(scope: string, message: string, data?: unknown) {
 
 interface PluginConfig {
   monthlyCredits: number;
+  quotaBackend: QuotaBackend;
   consoleSite: string;
   discountUrl: string;
   quotaRefreshMs: number;
@@ -52,6 +54,10 @@ function loadConfig(options: unknown): PluginConfig {
     positiveNumber(process.env.ALIBABA_TOKEN_PLAN_MONTHLY_CREDITS) ??
     positiveNumber(process.env.TOKEN_PLAN_MONTHLY_CREDITS) ??
     80_000;
+
+  const quotaBackend = normalizeQuotaBackend(
+    opts.quotaBackend ?? process.env.ALIBABA_TOKEN_PLAN_QUOTA_BACKEND,
+  );
 
   const consoleSite =
     (typeof opts.consoleSite === "string" && /^[a-z0-9-]+$/.test(opts.consoleSite) && opts.consoleSite) ||
@@ -80,6 +86,7 @@ function loadConfig(options: unknown): PluginConfig {
 
   return {
     monthlyCredits,
+    quotaBackend,
     consoleSite,
     discountUrl,
     quotaRefreshMs: quotaRefreshSeconds * 1000,
@@ -225,11 +232,18 @@ export default Plugin.define({
       inFlight = (async () => {
         let nextStatus = status;
         try {
-          const quota = quotaDue ? await fetchQuota(config.consoleSite, config.monthlyCredits) : null;
+          const quota = quotaDue
+            ? await fetchQuota(config.quotaBackend, config.consoleSite, config.monthlyCredits)
+            : null;
           if (disposed) return snapshot();
 
           if (quota) {
-            debugLog("quota", quota.state, { location, message: quota.message, usedFraction: quota.usedFraction });
+            debugLog("quota", quota.state, {
+              location,
+              via: quota.via,
+              message: quota.message,
+              usedFraction: quota.usedFraction,
+            });
             nextStatus = {
               ...nextStatus,
               state: quota.state,

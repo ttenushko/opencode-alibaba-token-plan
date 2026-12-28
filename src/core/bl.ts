@@ -1,28 +1,14 @@
 import { execFile } from "node:child_process";
-import type { TokenPlanStatus, TokenPlanState } from "./types.ts";
+import {
+  QUOTA_SITE_PATTERN,
+  emptyQuota,
+  isQuotaAuthMessage,
+  quotaFromUsage,
+  type QuotaResult,
+} from "./quota.ts";
 
 const CALLER_NAME = "opencode-alibaba-token-plan";
 const DEFAULT_TIMEOUT_MS = 20_000;
-
-export interface QuotaResult {
-  state: TokenPlanState;
-  message: string;
-  usedFraction: number;
-  resetMs: number;
-  usedCredits: number;
-  remainingCredits: number;
-}
-
-function emptyQuota(state: TokenPlanState, message: string, monthlyCredits: number): QuotaResult {
-  return {
-    state,
-    message,
-    usedFraction: 0,
-    resetMs: 0,
-    usedCredits: 0,
-    remainingCredits: monthlyCredits,
-  };
-}
 
 function tryParseJson(text: string): unknown {
   const trimmed = text.trim();
@@ -79,9 +65,9 @@ export function runBl(args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{
   });
 }
 
-/** Read `bl usage token-plan` and map its JSON into our status fields. */
-export async function fetchQuota(consoleSite: string, monthlyCredits: number): Promise<QuotaResult> {
-  if (!/^[a-z0-9-]+$/.test(consoleSite)) {
+/** Fallback backend: read `bl usage token-plan` and map its JSON into our status fields. */
+export async function fetchQuotaViaBl(consoleSite: string, monthlyCredits: number): Promise<QuotaResult> {
+  if (!QUOTA_SITE_PATTERN.test(consoleSite)) {
     return emptyQuota("unavailable", `invalid console site "${consoleSite}"`, monthlyCredits);
   }
 
@@ -99,8 +85,7 @@ export async function fetchQuota(consoleSite: string, monthlyCredits: number): P
   if (data && typeof data === "object" && data.error) {
     const error = data.error as { message?: unknown; code?: unknown };
     const message = String(error.message ?? error.code ?? "bl returned an error");
-    const noAuth = /token|auth|credential|login|unauthor/i.test(message);
-    return emptyQuota(noAuth ? "no-auth" : "unavailable", message, monthlyCredits);
+    return emptyQuota(isQuotaAuthMessage(message) ? "no-auth" : "unavailable", message, monthlyCredits);
   }
 
   if (err) {
@@ -114,46 +99,8 @@ export async function fetchQuota(consoleSite: string, monthlyCredits: number): P
         monthlyCredits,
       );
     }
-    const noAuth = /token|auth|credential|login|unauthor/i.test(message);
-    return emptyQuota(noAuth ? "no-auth" : "unavailable", message.slice(0, 300), monthlyCredits);
+    return emptyQuota(isQuotaAuthMessage(message) ? "no-auth" : "unavailable", message.slice(0, 300), monthlyCredits);
   }
 
-  const fraction = data?.per1MonthPercentage;
-  const resetMs = data?.per1MonthResetTime;
-  if (typeof fraction !== "number" || !Number.isFinite(fraction) || typeof resetMs !== "number" || !Number.isFinite(resetMs)) {
-    return emptyQuota(
-      "unavailable",
-      "unexpected `bl usage token-plan` response (expected per1MonthPercentage and per1MonthResetTime)",
-      monthlyCredits,
-    );
-  }
-
-  const usedFraction = Math.max(0, fraction);
-  const usedCredits = Math.round(monthlyCredits * usedFraction * 100) / 100;
-  const remainingCredits = Math.round(Math.max(0, monthlyCredits - usedCredits) * 100) / 100;
-  return {
-    state: "ok",
-    message: "",
-    usedFraction,
-    resetMs,
-    usedCredits,
-    remainingCredits,
-  };
-}
-
-export function initialStatus(monthlyCredits: number): TokenPlanStatus {
-  return {
-    state: "unavailable",
-    message: "loading...",
-    usedFraction: 0,
-    resetMs: 0,
-    monthlyCredits,
-    usedCredits: 0,
-    remainingCredits: monthlyCredits,
-    fetchedAtMs: 0,
-    refreshing: false,
-    discounts: [],
-    discountsError: "loading...",
-    promos: [],
-  };
+  return quotaFromUsage(data ?? {}, monthlyCredits);
 }
