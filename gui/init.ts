@@ -434,7 +434,12 @@ export default plugin.defineWindow((ctx) => {
               }),
             ]),
             ui.text(when, { size: 12, color: promo.active ? "status-success" : "text-weak" }),
-            ui.text(I18n.List(promo.models), { size: 11, color: promo.active ? "text-base" : subtle }),
+            ui.text(I18n.List(promo.models), {
+              size: 11,
+              color: promo.active ? "text-base" : subtle,
+              w: "full",
+              wrap: true,
+            }),
           ]),
         );
       }
