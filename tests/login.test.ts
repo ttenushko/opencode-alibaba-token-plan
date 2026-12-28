@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as realCore from "bailian-cli-core";
-import { buildLoginProfile, startOAuthLogin, type LoginCore } from "../src/core/login.ts";
+import { buildLoginProfile, logoutAliyun, startOAuthLogin, type LoginCore } from "../src/core/login.ts";
 
 function makeFakeCore(options: { exchangeError?: Error; exchangeDelayMs?: number } = {}) {
   const calls: {
@@ -10,12 +10,14 @@ function makeFakeCore(options: { exchangeError?: Error; exchangeDelayMs?: number
     generateToken: any[];
     validate: any[][];
     login: any[][];
+    logout: string[];
   } = {
     exchangeCode: [],
     exchangeSts: [],
     generateToken: [],
     validate: [],
     login: [],
+    logout: [],
   };
 
   const fake = {
@@ -111,6 +113,10 @@ function makeFakeCore(options: { exchangeError?: Error; exchangeDelayMs?: number
       return {
         async loginAliyun(...args: any[]) {
           calls.login.push(args);
+        },
+        async logout(scope: string) {
+          calls.logout.push(scope);
+          return scope === "aliyun";
         },
       };
     },
@@ -246,6 +252,29 @@ test("OAuth login surfaces token exchange errors without saving", async () => {
   assert.equal(outcome.ok, false);
   assert.equal(outcome.message, "token endpoint exploded");
   assert.equal(calls.login.length, 0);
+});
+
+test("logoutAliyun clears OAuth and legacy console tokens without touching API keys", async () => {
+  const { core, calls } = makeFakeCore();
+  const outcome = await logoutAliyun({ consoleSite: "international", core });
+  assert.deepEqual(outcome, { ok: true, message: "" });
+  assert.deepEqual(calls.logout, ["aliyun", "console"]);
+});
+
+test("logoutAliyun reports when there was nothing to sign out of", async () => {
+  const { core } = makeFakeCore();
+  const original = (core as any).makeAuthStore;
+  (core as any).makeAuthStore = () => ({
+    async logout() {
+      return false;
+    },
+  });
+  try {
+    const outcome = await logoutAliyun({ consoleSite: "international", core });
+    assert.deepEqual(outcome, { ok: true, message: "already signed out" });
+  } finally {
+    (core as any).makeAuthStore = original;
+  }
 });
 
 test("OAuth login rejects unsupported console sites", async () => {

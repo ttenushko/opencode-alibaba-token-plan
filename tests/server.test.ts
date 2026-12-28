@@ -88,6 +88,7 @@ interface Harness {
     activity(input: unknown): Promise<any>;
     login(input: unknown): Promise<any>;
     loginCancel(input: unknown): Promise<any>;
+    logout(input: unknown): Promise<any>;
   };
   events: { name: string; data: any }[];
   hook: ((event: any) => void) | null;
@@ -292,6 +293,36 @@ test("login RPC starts a pending OAuth flow and can be cancelled", async () => {
     assert.deepEqual(await h.handlers.loginCancel({}), { ok: false });
   } finally {
     if (h) await h.cleanup();
+    if (prevBailianDir === undefined) delete process.env.BAILIAN_CONFIG_DIR;
+    else process.env.BAILIAN_CONFIG_DIR = prevBailianDir;
+    rmSync(bailianDir, { recursive: true, force: true });
+  }
+});
+
+test("logout RPC clears auth state and refreshes quota to no-auth", async () => {
+  const bailianDir = mkdtempSync(join(tmpdir(), "atp-bailian-empty-"));
+  const prevBailianDir = process.env.BAILIAN_CONFIG_DIR;
+  process.env.BAILIAN_CONFIG_DIR = bailianDir;
+  try {
+    await withEnv("no-auth", async () => {
+      const h = await setup({ quotaBackend: "bl" });
+      try {
+        const result = await h.handlers.logout({});
+        assert.equal(result.ok, true);
+        assert.equal(result.message, "already signed out");
+        const s = await h.handlers.status({});
+        assert.equal(s.state, "no-auth");
+        assert.equal(s.discounts.length, 0);
+        assert.ok(
+          h.events.some(
+            (e) => e.name === "updated" && e.data.state === "no-auth" && e.data.message === "not authenticated",
+          ),
+        );
+      } finally {
+        await h.cleanup();
+      }
+    });
+  } finally {
     if (prevBailianDir === undefined) delete process.env.BAILIAN_CONFIG_DIR;
     else process.env.BAILIAN_CONFIG_DIR = prevBailianDir;
     rmSync(bailianDir, { recursive: true, force: true });

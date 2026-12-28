@@ -32,6 +32,11 @@ export interface LoginInfo {
 
 export const IDLE_LOGIN: LoginInfo = { state: "ok", authUrl: "", expiresAtMs: 0, message: "" };
 
+export interface LogoutResult {
+  ok: boolean;
+  message: string;
+}
+
 export interface I18nLike {
   Number(value: number, format?: { maxFraction?: number; style?: "decimal" | "percent" | "currency" }): string;
   Date(ms: number, style: "time" | "monthDayTime"): string;
@@ -130,6 +135,17 @@ export function unwrapLogin(json: unknown): LoginInfo | null {
     expiresAtMs: value.expiresAtMs,
     message: value.message,
   };
+}
+
+/** Unwrap a logout RPC payload (`{ output: { ok, message } }` or direct). */
+export function unwrapLogout(json: unknown): LogoutResult | null {
+  if (!json || typeof json !== "object") return null;
+  const candidate =
+    "output" in json && json.output && typeof json.output === "object" ? (json as { output: unknown }).output : json;
+  if (!candidate || typeof candidate !== "object") return null;
+  const value = candidate as Record<string, unknown>;
+  if (typeof value.ok !== "boolean" || typeof value.message !== "string") return null;
+  return { ok: value.ok, message: value.message };
 }
 
 /** Guard against stale RPC/event snapshots from another plugin instance/location. */

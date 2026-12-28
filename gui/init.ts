@@ -12,6 +12,7 @@ import {
   planKey,
   truncate,
   unwrapLogin,
+  unwrapLogout,
   unwrapStatus,
   type LoginInfo,
   type TokenPlanStatus,
@@ -25,6 +26,7 @@ export default plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App");
   const I18n = ctx.GetService("I18n");
   const System = ctx.GetService("System");
+  const Dialog = ctx.GetService("Dialog");
   const changed = ctx.CreateSignal();
 
   let status: TokenPlanStatus | null = null;
@@ -35,6 +37,7 @@ export default plugin.defineWindow((ctx) => {
   let login: LoginInfo = { ...IDLE_LOGIN };
   let loginBusy = false;
   let loginInflight = false;
+  let logoutBusy = false;
   let linkCopied = false;
 
   const tr = (key: string, args?: Record<string, unknown>): string => I18n.T(key, args);
@@ -55,6 +58,7 @@ export default plugin.defineWindow((ctx) => {
           message: login.message,
           hasUrl: Boolean(login.authUrl),
           busy: loginBusy,
+          logoutBusy,
         },
         status: status
           ? {
@@ -208,6 +212,55 @@ export default plugin.defineWindow((ctx) => {
     });
   };
 
+  const signOut = () => {
+    if (logoutBusy) return;
+    task.spawn(async () => {
+      if (!Server.IsLive()) {
+        rpcError = tr("state.server_not_live");
+        writeDebug("logout: server not live");
+        changed.Fire();
+        return;
+      }
+      try {
+        const confirmed = await Dialog.ConfirmAsync({
+          title: tr("login.sign_out_title"),
+          body: tr("login.sign_out_confirm"),
+          confirmLabel: tr("action.sign_out"),
+          cancelLabel: tr("action.cancel"),
+          destructive: true,
+        });
+        if (!confirmed) return;
+      } catch {
+        return;
+      }
+      logoutBusy = true;
+      changed.Fire();
+      try {
+        const response = await Server.RpcAsync<{ ok: boolean; message: string }>(RPC_ID, "logout", {}, {});
+        if (response.ok) {
+          const result = unwrapLogout(response.json);
+          if (result?.ok) {
+            login = { ...IDLE_LOGIN };
+            linkCopied = false;
+            rpcError = "";
+          } else {
+            rpcError = tr("login.sign_out_failed", {
+              message: result?.message || response.error || "unknown error",
+            });
+          }
+        } else {
+          rpcError = response.error ?? `HTTP ${response.status}`;
+        }
+      } catch (err) {
+        rpcError = err instanceof Error ? err.message : String(err);
+      } finally {
+        logoutBusy = false;
+        writeDebug("logout");
+        changed.Fire();
+      }
+    });
+  };
+
   const promoLabel = (promo: string): string => {
     if (promo === "night") return tr("promo.night");
     if (promo === "off-peak") return tr("promo.off-peak");
@@ -351,6 +404,15 @@ export default plugin.defineWindow((ctx) => {
     const resetText = s.resetMs > 0 ? fmtDateTime(I18n, s.resetMs) : "—";
     const updatedText = s.fetchedAtMs > 0 ? fmtTime(I18n, s.fetchedAtMs) : "—";
 
+    const signOutButton = ui.button({
+      text: tr("action.sign_out"),
+      variant: "outline",
+      size: "small",
+      loading: logoutBusy,
+      disabled: logoutBusy,
+      onPress: view.Handler(() => signOut()),
+    });
+
     const headerCard = ui.col(
       { w: "full", gap: 12, px: 14, py: 12, fill: "surface-1", border: "border-weak", borderWidth: 1 },
       [
@@ -360,7 +422,7 @@ export default plugin.defineWindow((ctx) => {
             ui.badge({ text: tr("status.active"), variant: "success" }),
             hourglass,
           ]),
-          refreshButton,
+          ui.row({ gap: 6, align: "center" }, [signOutButton, refreshButton]),
         ]),
         ui.row({ w: "full", gap: 20 }, [
           renderStat(tr("stats.remaining"), tr("stats.days", { days: daysLeft })),
@@ -612,6 +674,12 @@ export default plugin.defineWindow((ctx) => {
     id: "sign-in",
     title: "Alibaba Token Plan: Sign in",
     run: () => startLogin(),
+  });
+
+  ctx.AddCommand({
+    id: "sign-out",
+    title: "Alibaba Token Plan: Sign out",
+    run: () => signOut(),
   });
 
   // No polling and no ticking timers: the UI changes only when a refresh starts

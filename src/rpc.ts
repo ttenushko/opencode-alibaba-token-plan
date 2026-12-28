@@ -102,6 +102,16 @@ const okSchema = {
   additionalProperties: false,
 } as const;
 
+export const logoutSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    message: { type: "string" },
+  },
+  required: ["ok", "message"],
+  additionalProperties: false,
+} as const;
+
 export const TokenPlanRpc = Rpc.define({
   id: "alibaba-token-plan",
   methods: {
@@ -130,6 +140,10 @@ export const TokenPlanRpc = Rpc.define({
     loginCancel: {
       input: { type: "object", additionalProperties: false },
       output: okSchema,
+    },
+    logout: {
+      input: { type: "object", additionalProperties: false },
+      output: logoutSchema,
     },
   },
   events: {

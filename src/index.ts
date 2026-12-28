@@ -5,7 +5,7 @@ import { Plugin } from "@opencode/plugin";
 import { fetchQuota, normalizeQuotaBackend, type QuotaBackend } from "./core/fetch-quota.ts";
 import { parseDiscounts } from "./core/discounts.ts";
 import { makeTranslate, resolveLocale } from "./core/i18n.ts";
-import { openLoginUrl, startOAuthLogin, type LoginFlow } from "./core/login.ts";
+import { logoutAliyun, openLoginUrl, startOAuthLogin, type LoginFlow } from "./core/login.ts";
 import { initialStatus } from "./core/quota.ts";
 import { groupDiscounts } from "./core/schedule.ts";
 import type { DiscountPromo, TokenPlanStatus } from "./core/types.ts";
@@ -422,6 +422,22 @@ export default Plugin.define({
         debugLog("rpc.loginCancel", "cancelled", { location });
         emitLogin();
         return { ok: true };
+      },
+      logout: async () => {
+        debugLog("rpc.logout", "called", { location, pending: Boolean(pendingLogin) });
+        if (pendingLogin) {
+          const flow = pendingLogin;
+          pendingLogin = null;
+          flow.cancel();
+        }
+        loginInfo = { ...IDLE_LOGIN };
+        emitLogin();
+        const outcome = await logoutAliyun({ consoleSite: config.consoleSite });
+        debugLog("logout", outcome.ok ? "ok" : "error", { location, message: outcome.message });
+        if (outcome.ok) {
+          await ensureFresh(true, true).catch(() => {});
+        }
+        return outcome;
       },
     });
 

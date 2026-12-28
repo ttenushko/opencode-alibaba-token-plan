@@ -174,35 +174,73 @@ export default Plugin.define({
       }
     };
 
+    const startLogout = async () => {
+      if (disposed || !rpcClient?.logout) return;
+      try {
+        const confirmed = await ctx.ui?.dialog?.confirm?.({
+          title: t("tui.logout_command"),
+          message: t("tui.logout_confirm"),
+          label: { confirm: t("action.sign_out"), cancel: t("action.cancel") },
+        });
+        if (!confirmed || disposed) return;
+        const result = await rpcClient.logout({});
+        if (disposed) return;
+        if (result?.ok) {
+          setLoginState("ok");
+          setLoginMessage("");
+          ctx.ui?.toast?.show?.({
+            title: t("app.title"),
+            message: t("tui.signed_out"),
+            variant: "info",
+          });
+        } else {
+          const message = String(result?.message || "unknown error");
+          ctx.ui?.toast?.show?.({
+            title: t("app.title"),
+            message: t("tui.logout_failed", { message }),
+            variant: "error",
+          });
+        }
+      } catch (error) {
+        if (disposed) return;
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.ui?.toast?.show?.({
+          title: t("app.title"),
+          message: t("tui.logout_failed", { message }),
+          variant: "error",
+        });
+      }
+    };
+
+    const baseCommands = [
+      {
+        id: "alibaba-token-plan-login",
+        title: t("tui.login_command"),
+        palette: true as const,
+        run: () => {
+          void startLogin();
+        },
+      },
+      {
+        id: "alibaba-token-plan-logout",
+        title: t("tui.logout_command"),
+        palette: true as const,
+        run: () => {
+          void startLogout();
+        },
+      },
+    ];
     try {
       ctx.keymap?.layer?.(() => ({
         commands: [
-          {
-            id: "alibaba-token-plan-login",
-            title: t("tui.login_command"),
-            palette: true,
-            slash: { name: "token-plan-login" },
-            run: () => {
-              void startLogin();
-            },
-          },
+          { ...baseCommands[0]!, slash: { name: "token-plan-login" } },
+          { ...baseCommands[1]!, slash: { name: "token-plan-logout" } },
         ],
       }));
     } catch {
-      // Fall back to a palette-only command if the TUI rejects the slash form.
+      // Fall back to palette-only commands if the TUI rejects the slash form.
       try {
-        ctx.keymap?.layer?.(() => ({
-          commands: [
-            {
-              id: "alibaba-token-plan-login",
-              title: t("tui.login_command"),
-              palette: true,
-              run: () => {
-                void startLogin();
-              },
-            },
-          ],
-        }));
+        ctx.keymap?.layer?.(() => ({ commands: baseCommands }));
       } catch {
         // command registration is best-effort (older TUI builds)
       }

@@ -12,6 +12,7 @@ import {
   planKey,
   truncate,
   unwrapLogin,
+  unwrapLogout,
   unwrapStatus,
   type I18nLike,
   type TokenPlanStatus,
@@ -151,6 +152,15 @@ test("unwrapLogin handles direct payloads, RPC envelopes and garbage", () => {
   assert.equal(unwrapLogin({ ...login, state: "bogus" }), null);
   assert.equal(unwrapLogin({ ...login, authUrl: 42 }), null);
   assert.equal(unwrapLogin({ ...login, expiresAtMs: "soon" }), null);
+});
+
+test("unwrapLogout handles direct payloads, RPC envelopes and garbage", () => {
+  assert.deepEqual(unwrapLogout({ ok: true, message: "" }), { ok: true, message: "" });
+  assert.deepEqual(unwrapLogout({ output: { ok: false, message: "nope" } }), { ok: false, message: "nope" });
+  assert.equal(unwrapLogout(null), null);
+  assert.equal(unwrapLogout({ output: {} }), null);
+  assert.equal(unwrapLogout({ ok: "yes", message: "" }), null);
+  assert.equal(unwrapLogout({ ok: true }), null);
 });
 
 test("isNewerStatus rejects stale and initial loading snapshots", () => {

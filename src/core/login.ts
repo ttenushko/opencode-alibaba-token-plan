@@ -159,6 +159,33 @@ export function openLoginUrl(url: string): void {
 }
 
 /**
+ * Sign out of Alibaba Cloud: revoke/remove the OAuth session and clear the
+ * legacy console token, leaving model API keys and OpenAPI credentials intact.
+ */
+export async function logoutAliyun(options: { consoleSite?: string; core?: LoginCore } = {}): Promise<LoginOutcome> {
+  let core: LoginCore;
+  try {
+    core = options.core ?? (await import("bailian-cli-core"));
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) };
+  }
+  try {
+    const flags: { consoleSite?: LoginSite; timeout: number } = { timeout: LOGIN_REQUEST_TIMEOUT_SECONDS };
+    if (options.consoleSite === "international" || options.consoleSite === "domestic") {
+      flags.consoleSite = options.consoleSite;
+    }
+    const sources = core.buildSources(flags);
+    const settings = core.buildSettings(sources);
+    const store = core.makeAuthStore(sources, { identity: CORE_IDENTITY, timeout: settings.timeout });
+    const changedOAuth = await store.logout("aliyun");
+    const changedConsole = await store.logout("console");
+    return { ok: true, message: changedOAuth || changedConsole ? "" : "already signed out" };
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) };
+  }
+}
+
+/**
  * Start the Alibaba Cloud OAuth PKCE flow in-process: bind a random loopback
  * callback server, exchange the authorization code for tokens + STS, mint the
  * Console token and save everything into `~/.bailian` via `bailian-cli-core`.
