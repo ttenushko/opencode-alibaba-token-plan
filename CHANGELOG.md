@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
-- Added server plugin integration tests (fake `bl`, mocked help page): refresh/status/activity, preserved values while refreshing, 30 s trailing-debounce reset, no-auth and page-failure fail-closed behavior.
-- Extracted Desktop GUI pure helpers into `gui/format.ts` and added unit tests (two-decimal percentages, locale separators, boundary weekday logic, RPC envelope unwrap, stale-event guard, plan tiers, health thresholds).
-- Fixed `gui/init.ts` to import the shared format helpers (typecheck again covers all GUI files).
+- Quota is now read in-process through `bailian-cli-core` (`zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`) using the existing `~/.bailian` OAuth/config session, without spawning `bl`; new `quotaBackend` option (`auto` / `core` / `bl`, env `ALIBABA_TOKEN_PLAN_QUOTA_BACKEND`) keeps `bl` as an optional fallback.
+- Built-in Alibaba Cloud OAuth sign-in and sign-out without Bailian CLI or `npx`: the server runs the OAuth PKCE flow in-process (loopback callback server, token/STS/Console-token exchange, `~/.bailian` session save), exposed as `login` / `loginCancel` / `logout` RPC methods and a `login` event. Sign-out revokes/removes the OAuth session and clears the legacy console token without touching model API keys or OpenAPI credentials.
+- Desktop GUI: **Sign in** button when not signed in (Refresh hidden in that state), a pending card with Open browser / Copy link / Cancel, a **Sign out** button with confirmation when signed in, wrapped discount model lists, and localized en/ru strings. Adds `Alibaba Token Plan: Sign in` / `Sign out` commands.
+- TUI: `Alibaba Token Plan: Sign in` / `Sign out` palette commands and `/token-plan-login` / `/token-plan-logout` slash commands (sign-out asks for confirmation).
+- Tests and tooling: server plugin integration tests (fake `bl`, mocked page, RPC refresh/status/activity/login/logout), quota-source tests, login/logout flow tests, and pure GUI helper tests in `gui/format.ts` (43 tests total).
 
 ## v0.2.0
 
